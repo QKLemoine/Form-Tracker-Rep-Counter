@@ -6,7 +6,7 @@ import { DEFAULT_CALIBRATION_CONFIG, RangeCalibrator, type CalibrationConfig, ty
 import { SIDES, angleToPercent, jointAngle, type AngleRange, type Exercise, type Point, type Side } from "./exercises";
 import { HysteresisGate, OneEuroFilter } from "./filters";
 import { sideFrame, torsoLean, type Frame } from "./formScoring";
-import { frameFromPose, type PoseTrackFrame } from "./poseTrack";
+import { JOINTS, MEDIAPIPE_LANDMARK, frameFromPose, interpolateFrame, type PoseTrackFrame } from "./poseTrack";
 import { DEFAULT_REP_CONFIG, RepTracker, type RepConfig, type RepPhase } from "./repTracker";
 
 /** One pose, indexable by MediaPipe landmark id. */
@@ -27,6 +27,8 @@ export interface TrackingConfig {
   hiddenGraceMs: number;
   /** After a gap this long the angle filter starts fresh instead of blending in stale values. */
   filterResetMs: number;
+  /** Frames in a row, each within the exercise's maxAngularSpeed of the one before, that make a fast jump believable. */
+  jumpConfirmFrames: number;
   /** One Euro filter settings for the joint angle, in degrees. */
   filterMinCutoff: number;
   filterBeta: number;
@@ -42,6 +44,7 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   visibilityFrames: 3,
   hiddenGraceMs: 1000,
   filterResetMs: 500,
+  jumpConfirmFrames: 3,
   filterMinCutoff: 1,
   filterBeta: 0.01,
   rep: DEFAULT_REP_CONFIG,
@@ -66,6 +69,8 @@ export interface SideSnapshot {
   visible: boolean;
   /** True if this frame was used to update the angle and rep state. */
   updated: boolean;
+  /** True if this frame was confident but not used, because its angle jumped faster than the limb can move. */
+  implausibleJump: boolean;
   /** Visibility of each tracked joint this frame, or null if no one is in view. */
   jointVisibility: number[] | null;
   /** This frame's 3D joint angle before smoothing, or null if no one is in view. */
@@ -97,6 +102,13 @@ class SideTracker {
   private angle: number | null = null;
   private percent = 0;
   private lastUsedAt = -Infinity;
+  /** The raw angle of the last used frame, for the speed limit. */
+  private lastRaw: { angle: number; t: number } | null = null;
+  /** Consecutive frames rejected as too fast, which may yet turn out to be a real fast move. */
+  private jump: { angle: number; t: number }[] = [];
+  /** The last used frame's sample, and the frames skipped since, to fill in if the side comes back within the grace period. */
+  private lastSample: RepSample | null = null;
+  private skipped: PoseTrackFrame[] = [];
 
   constructor(
     private readonly side: Side,
@@ -138,6 +150,40 @@ class SideTracker {
     this.reps.abandonRep();
   }
 
+  /**
+   * Whether a confident frame's raw angle could have followed the last used one. A frame that moves
+   * faster than the exercise allows is a misread, unless `jumpConfirmFrames` such frames in a row
+   * agree with each other: then the limb really is somewhere new (a fast move, or back in view).
+   */
+  private plausible(angle: number, t: number): boolean {
+    const last = this.lastRaw;
+    if (!last || t - last.t > this.config.filterResetMs) return true;
+    const tooFast = (from: { angle: number; t: number }, to: { angle: number; t: number }) =>
+      Math.abs(to.angle - from.angle) / Math.max((to.t - from.t) / 1000, 1e-3) > this.exercise.maxAngularSpeed;
+    const frame = { angle, t };
+    if (!tooFast(last, frame)) {
+      this.jump = [];
+      return true;
+    }
+    if (this.jump.length > 0 && tooFast(this.jump[this.jump.length - 1], frame)) this.jump = [];
+    this.jump.push(frame);
+    if (this.jump.length < this.config.jumpConfirmFrames) return false;
+    this.jump = [];
+    return true;
+  }
+
+  /** The skipped frames since the last used one, filled in between it and `next` for this side's joints. */
+  private fillGap(next: RepSample): RepSample[] {
+    const before = this.lastSample!;
+    const ids = this.exercise.joints[this.side];
+    const joints = JOINTS.filter((joint) => ids.includes(MEDIAPIPE_LANDMARK[joint]));
+    return this.skipped.map((gap) => {
+      const pose = interpolateFrame(before.pose, next.pose, gap, joints);
+      const f = (gap.t - before.pose.t) / (next.pose.t - before.pose.t);
+      return { position: before.position.map((v, i) => v + (next.position[i] - v) * f), pose };
+    });
+  }
+
   /** `trackFrame` is this frame as PoseTrack, shared by both sides. */
   update(pose: PoseInput | null, trackFrame: PoseTrackFrame, timeMs: number, imageSize: { width: number; height: number }): SideSnapshot {
     const joints = this.exercise.joints[this.side];
@@ -153,7 +199,9 @@ class SideTracker {
 
     // A frame is only used while the side is visible and this frame itself is confident: the pose
     // model still reports a guessed position for a hidden limb, and that guess moves like a real rep.
-    const usable = pose !== null && rawAngle !== null && visible && leastVisible >= this.config.visibilityExit;
+    // Nor is a frame whose angle jumps faster than the limb can move: a misread, even when confident.
+    const confident = pose !== null && rawAngle !== null && visible && leastVisible >= this.config.visibilityExit;
+    const usable = confident && this.plausible(rawAngle!, timeMs);
     let completedRep: RepSample[] | null = null;
     let calibrationEvent: CalibrationEvent | null = null;
     if (usable) {
@@ -161,8 +209,14 @@ class SideTracker {
       this.angle = this.filter.filter(rawAngle, timeMs);
       this.percent = angleToPercent(this.angle, this.range);
       const frame = sideFrame(toPixels, this.exercise, this.side);
-      completedRep = this.reps.update(this.percent, { position: frame, pose: trackFrame }, timeMs);
+      const sample = { position: frame, pose: trackFrame };
+      // Frames skipped within the grace period are filled in, so the rep's record has no hole.
+      if (this.lastSample && this.skipped.length > 0) this.reps.appendFrames(this.fillGap(sample));
+      completedRep = this.reps.update(this.percent, sample, timeMs);
       this.lastUsedAt = timeMs;
+      this.lastRaw = { angle: rawAngle!, t: timeMs };
+      this.lastSample = sample;
+      this.skipped = [];
 
       const calibrationRep = this.calibrator?.add(this.angle, timeMs, torsoLean(frame));
       if (this.calibrator && calibrationRep) {
@@ -182,11 +236,16 @@ class SideTracker {
     } else if (timeMs - this.lastUsedAt > this.config.hiddenGraceMs) {
       this.reps.abandonRep();
       this.calibrator?.restart();
+      this.lastSample = null;
+      this.skipped = [];
+    } else if (this.lastSample) {
+      this.skipped.push(trackFrame);
     }
 
     return {
       visible,
       updated: usable,
+      implausibleJump: confident && !usable,
       jointVisibility,
       rawAngle,
       angle2d,

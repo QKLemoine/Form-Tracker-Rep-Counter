@@ -79,6 +79,11 @@ export class RepTracker<Frame> {
     }
   }
 
+  /** Add frames to the rep in progress without advancing the state, e.g. ones filled in across a short gap. Ignored between reps. */
+  appendFrames(frames: Frame[]): void {
+    if (this.phase === "lifting" || this.phase === "peaked") this.buffer.push(...frames);
+  }
+
   /** Forget a rep in progress without touching completed reps; the next rep must start from rest. */
   abandonRep(): void {
     this.phase = "unready";

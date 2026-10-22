@@ -26,6 +26,12 @@ export interface Exercise {
   joints: Record<Side, readonly [number, number, number]>;
   /** Default interior degrees (0-180), measured in 3D: [angle at rest = 0% of the rep, angle at the peak = 100%]. */
   angleRange: AngleRange;
+  /**
+   * Fastest believable change of the tracked angle, in degrees per second. A frame that moves it
+   * faster than this is taken as a misread; a few frames in a row that agree with each other are
+   * taken as a real fast move after all.
+   */
+  maxAngularSpeed: number;
   /** The angles the angle-based form scorer compares, for the side doing the rep. */
   scoredAngles: readonly BodyAngle[];
   /** True while the range is an uncalibrated placeholder. */
@@ -67,6 +73,9 @@ export const EXERCISES: Record<string, Exercise> = {
     // depth: a full curl bottoms out around 50-60 degrees filmed side-on but only about 82 filmed from
     // the front, so the default peak is a loose 90.
     angleRange: [150, 90],
+    // Provisional, to be tuned on recorded fast reps (videos/curl-*-fast). On the recorded curls the
+    // visible elbow's real speed stayed under about 550 degrees/s, while misreads jumped 770-3000.
+    maxAngularSpeed: 650,
     // The shoulder angle catches the elbow drifting forward; trunk lean catches a swing.
     scoredAngles: ["elbow", "shoulder", "trunk_lean"],
   },
@@ -75,6 +84,8 @@ export const EXERCISES: Record<string, Exercise> = {
     label: "Squat",
     joints: { left: [23, 25, 27], right: [24, 26, 28] }, // hip, knee, ankle
     angleRange: [170, 90],
+    // Placeholder: no squat footage yet. A controlled squat's knee moves well under this.
+    maxAngularSpeed: 500,
     scoredAngles: ["knee", "hip", "trunk_lean"],
     experimental: true,
   },

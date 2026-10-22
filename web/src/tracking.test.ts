@@ -569,3 +569,77 @@ describe("landmark recordings", () => {
     expect(restored).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Implausible jumps and short gaps (angular-velocity limit, gap filling).
+// ---------------------------------------------------------------------------------------------
+
+describe("angular-velocity limit and gap filling", () => {
+  const WRIST = { left: 15, right: 16 };
+  /** The right-arm recording with `edit` applied to a copy of frames `from` to `to` (inclusive). */
+  function edited(from: number, to: number, edit: (frame: LandmarkRecording["frames"][number], ids: number[]) => void): LandmarkRecording {
+    const copy = structuredClone(recordings.right);
+    for (let i = from; i <= to; i++) edit(copy.frames[i], copy.landmarkIds);
+    return copy;
+  }
+  /** A frame in the middle of the lift: the elbow halfway between rest and the top. */
+  const midLift = (() => {
+    const angles = replay("right").history.right.map((snap) => snap.rawAngle!);
+    const top = angles.indexOf(Math.min(...angles));
+    return angles.findIndex((a, i) => i < top && a < (angles[0] + angles[top]) / 2);
+  })();
+  const sampleAt = (rep: RepSample[], t: number) => rep.find((s) => s.pose.t === t)!;
+
+  it("ignores a one-frame misread mid-rep, still counts the rep, and fills that frame in", () => {
+    // Throw the wrist straight out from the elbow for one frame: the arm reads as straight, a jump of over 2000 degrees/s.
+    const recording = edited(midLift, midLift, (frame, ids) => {
+      const [s, e] = [ids.indexOf(12), ids.indexOf(14)];
+      frame.world![ids.indexOf(WRIST.right)] = frame.world![e].map((v, k) => 2 * v - frame.world![s][k]);
+    });
+    const run = feed(new MotionTracker(curl), playback(recording), recording);
+    expect(run.history.right[midLift].implausibleJump).toBe(true);
+    expect(run.history.right[midLift].updated).toBe(false);
+    expect(run.history.right[midLift + 1].updated).toBe(true);
+    expect(run.last.right.count).toBe(1);
+
+    const rep = run.samples.right[0];
+    const t = recording.frames[midLift].t;
+    const [before, filled, after] = [t - 33.3, t, t + 33.3].map((time) => sampleAt(rep, Math.round(time * 10) / 10));
+    expect(filled.pose.origin.r_elbow).toBe("interpolated");
+    expect(filled.pose.angles.r_elbow).toBeGreaterThan(Math.min(before.pose.angles.r_elbow!, after.pose.angles.r_elbow!) - 0.01);
+    expect(filled.pose.angles.r_elbow).toBeLessThan(Math.max(before.pose.angles.r_elbow!, after.pose.angles.r_elbow!) + 0.01);
+    // Angles that don't use the misread arm's joints keep what was observed.
+    expect(filled.pose.origin.l_knee).toBe("observed");
+    expect(rep.length).toBe(replay("right").samples.right[0].length);
+  });
+
+  it("fills in frames where the arm briefly drops out of view, keeping the rep whole", () => {
+    const recording = edited(midLift, midLift + 4, (frame, ids) => {
+      frame.image![ids.indexOf(14)][2] = 0.1;
+    });
+    const run = feed(new MotionTracker(curl), playback(recording), recording);
+    expect(run.history.right.slice(midLift, midLift + 5).every((snap) => !snap.updated && !snap.implausibleJump)).toBe(true);
+    expect(run.last.right.count).toBe(1);
+    const rep = run.samples.right[0];
+    expect(rep.length).toBe(replay("right").samples.right[0].length);
+    // Filled: the 5 frames out of view, plus those the visibility gate takes to switch the arm back on.
+    const backAt = run.history.right.findIndex((snap, i) => i > midLift && snap.updated);
+    expect(backAt).toBe(midLift + 5 + DEFAULT_TRACKING_CONFIG.visibilityFrames - 1);
+    const filled = rep.filter((s) => s.pose.origin.r_elbow === "interpolated").map((s) => s.pose.t);
+    expect(filled).toEqual(recording.frames.slice(midLift, backAt).map((frame) => frame.t));
+  });
+
+  it("accepts a real fast move once several frames in a row agree", () => {
+    const angles = [...hold(170, 20), ...hold(60, 20)];
+    const { history } = feed(new MotionTracker(curl), sequence(angles.length, (i) => ({ left: { angle: angles[i] }, right: { angle: angles[i] } })));
+    const jumpFrames = DEFAULT_TRACKING_CONFIG.jumpConfirmFrames;
+    for (let i = 20; i < 20 + jumpFrames - 1; i++) expect(history.right[i].implausibleJump).toBe(true);
+    expect(history.right[20 + jumpFrames - 1].updated).toBe(true);
+    expect(history.right.at(-1)!.angle).toBeLessThan(65);
+  });
+
+  it("has a limit per exercise", () => {
+    expect(EXERCISES.bicep_curl.maxAngularSpeed).toBeGreaterThan(0);
+    expect(EXERCISES.squat.maxAngularSpeed).toBeGreaterThan(0);
+  });
+});

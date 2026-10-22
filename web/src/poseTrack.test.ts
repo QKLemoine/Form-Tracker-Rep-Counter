@@ -10,6 +10,7 @@ import {
   computeAngles,
   frameFromPose,
   fromRecording,
+  interpolateFrame,
   observedFrame,
   type PoseTrack,
   type Vec3,
@@ -113,5 +114,32 @@ describe("frameFromPose", () => {
       expect(frame.origin[name]).toBeNull();
     }
     expect(angleConfidence(frame, "l_elbow")).toBeNull();
+  });
+});
+
+describe("interpolateFrame", () => {
+  const frames = fromRecording(recording, "mediapipe-pose-full", "bicep_curl").frames;
+  const [before, gap, after] = [frames[40], frames[41], frames[42]];
+  const arm = ["r_shoulder", "r_elbow", "r_wrist"] as const;
+
+  it("fills the given joints and every angle measured from them, halfway between its neighbours", () => {
+    const filled = interpolateFrame(before, after, gap, arm);
+    expect(filled.angles.r_elbow).toBeCloseTo((before.angles.r_elbow! + after.angles.r_elbow!) / 2, 1);
+    for (const name of ["r_elbow", "r_shoulder", "r_hip", "trunk_lean"] as const) expect(filled.origin[name]).toBe("interpolated");
+    for (const name of ["l_elbow", "l_knee", "r_knee"] as const) {
+      expect(filled.origin[name]).toBe("observed");
+      expect(filled.angles[name]).toBe(gap.angles[name]);
+    }
+    const elbow = JOINTS.indexOf("r_elbow");
+    filled.positions![elbow].forEach((v, k) => expect(v).toBeCloseTo((before.positions![elbow][k] + after.positions![elbow][k]) / 2, 3));
+    expect(filled.positions![JOINTS.indexOf("l_knee")]).toEqual(gap.positions![JOINTS.indexOf("l_knee")]);
+  });
+
+  it("fills everything when the gap frame has no pose", () => {
+    const empty = frameFromPose(null, gap.t);
+    const filled = interpolateFrame(before, after, empty, arm);
+    expect(ANGLES.every((name) => filled.origin[name] === "interpolated")).toBe(true);
+    expect(filled.positions).toHaveLength(JOINTS.length);
+    expect(filled.confidence).toEqual(before.confidence!.map((c, i) => Math.min(c, after.confidence![i])));
   });
 });

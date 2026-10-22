@@ -158,3 +158,34 @@ export function fromRecording(recording: LandmarkRecording, source: string, exer
   );
   return { ...mediapipeHeader(source, exercise, recording.mirrored), clip: recording.source, frames };
 }
+
+const lerp = (a: number, b: number, f: number) => a + (b - a) * f;
+
+/**
+ * Fill in a frame that falls in a gap between two observed frames. The given joints (all of them if
+ * the gap frame has no pose) have their positions interpolated linearly, and every angle measured
+ * from any of them is interpolated linearly too and marked "interpolated"; everything else keeps
+ * what the gap frame observed. Angles are interpolated directly rather than recomputed from the
+ * interpolated positions, which would shorten a limb swinging through the gap.
+ */
+export function interpolateFrame(before: PoseTrackFrame, after: PoseTrackFrame, gap: PoseTrackFrame, joints: readonly JointName[]): PoseTrackFrame {
+  if (!before.positions || !after.positions || !before.confidence || !after.confidence) return gap;
+  const f = after.t === before.t ? 0 : (gap.t - before.t) / (after.t - before.t);
+  const filled = new Set<JointName>(gap.positions ? joints : JOINTS);
+  const positions = JOINTS.map((joint, i) =>
+    filled.has(joint) || !gap.positions
+      ? (before.positions![i].map((v, k) => round(lerp(v, after.positions![i][k], f), 4)) as Vec3)
+      : gap.positions[i],
+  );
+  const confidence = gap.confidence ?? before.confidence.map((c, i) => Math.min(c, after.confidence![i]));
+  const angles = { ...gap.angles };
+  const origin = { ...gap.origin };
+  for (const name of ANGLES) {
+    const a = before.angles[name];
+    const b = after.angles[name];
+    if (a === null || b === null || !ANGLE_JOINTS[name].some((joint) => filled.has(joint))) continue;
+    angles[name] = round(lerp(a, b, f), 2);
+    origin[name] = "interpolated";
+  }
+  return { ...gap, positions, confidence, angles, origin };
+}
