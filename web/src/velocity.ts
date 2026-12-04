@@ -1,0 +1,120 @@
+// How fast a rep moved. Velocity is the standard objective sign of fatigue: within a set, reps slow
+// down as the muscle approaches failure, and on a later day the speed of the first rep at a given
+// weight shows how recovered the person is. sets.ts turns these per-rep numbers into velocity loss.
+//
+// The primary measure is the tracked joint's angular velocity in degrees per second. It doesn't
+// depend on how far the person stands from the camera, unlike a linear speed: MediaPipe's world
+// positions are in metres, but the scale is the model's estimate, so the distal joint's speed in m/s
+// is kept only as a secondary figure for the debug panel.
+//
+// A completed rep (repTracker.ts) runs from the frame the limb leaves the rest band (25% of the
+// range) to its return there, so "concentric" here means from that frame to the peak of the rep,
+// and "eccentric" from the peak back. Every rep is measured over the same part of its range, so reps
+// stay comparable with each other even though the first and last quarter of the movement are left out.
+
+import { repProgress, type AngleRange, type Exercise, type Side } from "./exercises";
+import { ANGLES, JOINTS, MEDIAPIPE_LANDMARK, type AngleName, type JointName } from "./poseTrack";
+import type { RepSample } from "./tracking";
+
+export interface RepVelocity {
+  /** Time from leaving rest to reaching the top of the rep. */
+  concentricMs: number;
+  /** Time spent at the top before lowering. */
+  topHoldMs: number;
+  /** Time from leaving the top back to rest. */
+  eccentricMs: number;
+  /** Degrees travelled from leaving rest to reaching the top. */
+  romDegrees: number;
+  /** romDegrees over the concentric time, in degrees per second: the main velocity figure. */
+  meanConcentricVelocity: number;
+  /** Fastest moment of the concentric phase, in degrees per second, from the lightly smoothed angle. Noisier than the mean. */
+  peakConcentricVelocity: number;
+  /** Mean speed of the distal joint (the wrist in a curl) over the concentric phase, in m/s on MediaPipe's estimated scale; null without positions. */
+  distalSpeed: number | null;
+}
+
+/** How close to the furthest point of the rep counts as having reached the top, as a fraction of the way there from leaving rest. */
+const TOP_FRACTION = 0.9;
+
+/** Half-width of the moving average applied to the angle before taking the peak velocity. */
+const SMOOTH_HALF_WIDTH_MS = 60;
+
+const jointOfLandmark = (id: number): JointName => {
+  const joint = JOINTS.find((name) => MEDIAPIPE_LANDMARK[name] === id);
+  if (!joint) throw new Error(`landmark ${id} is not a PoseTrack joint`);
+  return joint;
+};
+
+/** The PoseTrack angle an exercise tracks on one side: the one measured at its vertex joint. */
+export function trackedAngle(exercise: Exercise, side: Side): AngleName {
+  const vertex = jointOfLandmark(exercise.joints[side][1]);
+  if (!(ANGLES as readonly string[]).includes(vertex)) throw new Error(`${vertex} is not a PoseTrack angle`);
+  return vertex as AngleName;
+}
+
+/** Each value replaced by the mean of the values within `halfWidthMs` of it. */
+function movingAverage(times: number[], values: number[], halfWidthMs: number): number[] {
+  return values.map((_, i) => {
+    let sum = 0;
+    let n = 0;
+    for (let j = i; j >= 0 && times[i] - times[j] <= halfWidthMs; j--, n++) sum += values[j];
+    for (let j = i + 1; j < values.length && times[j] - times[i] <= halfWidthMs; j++, n++) sum += values[j];
+    return sum / n;
+  });
+}
+
+/**
+ * Velocity figures for one completed rep, or null if it has too few measured frames to say. `range`
+ * is the side's active range (calibrated or default), which says which way the concentric phase runs.
+ */
+export function repVelocity(rep: readonly RepSample[], exercise: Exercise, side: Side, range: AngleRange): RepVelocity | null {
+  const angleName = trackedAngle(exercise, side);
+  const frames = rep.map((sample) => sample.pose).filter((frame) => frame.angles[angleName] !== null);
+  if (frames.length < 3) return null;
+
+  const times = frames.map((frame) => frame.t);
+  const smoothed = movingAverage(times, frames.map((frame) => frame.angles[angleName]!), SMOOTH_HALF_WIDTH_MS);
+  // The top of the rep is where the smoothed angle is furthest through the range. The concentric
+  // phase ends at the first frame within TOP_FRACTION of that, and the eccentric phase starts at the
+  // last: a pause at the top would otherwise be counted as lifting or lowering, depending on where
+  // in the pause the angle happened to read furthest.
+  const progress = smoothed.map((angle) => repProgress(angle, range));
+  const furthest = Math.max(...progress);
+  const top = progress[0] + TOP_FRACTION * (furthest - progress[0]);
+  const peak = progress.findIndex((p) => p >= top);
+  const lastAtTop = progress.length - 1 - [...progress].reverse().findIndex((p) => p >= top);
+
+  const concentricMs = times[peak] - times[0];
+  const eccentricMs = times.at(-1)! - times[lastAtTop];
+  if (concentricMs <= 0) return null;
+  const romDegrees = Math.abs(smoothed[peak] - smoothed[0]);
+
+  // Peak velocity: central differences over the smoothed angle, skipping filled-in frames, whose
+  // straight-line interpolation says nothing about how fast the limb really moved.
+  let peakVelocity = 0;
+  for (let i = 1; i < peak; i++) {
+    if (frames[i].origin[angleName] !== "observed") continue;
+    const dt = (times[i + 1] - times[i - 1]) / 1000;
+    if (dt > 0) peakVelocity = Math.max(peakVelocity, Math.abs(smoothed[i + 1] - smoothed[i - 1]) / dt);
+  }
+
+  const distal = JOINTS.indexOf(jointOfLandmark(exercise.joints[side][2]));
+  let path = 0;
+  let measured = true;
+  for (let i = 1; i <= peak && measured; i++) {
+    const a = frames[i - 1].positions?.[distal];
+    const b = frames[i].positions?.[distal];
+    if (!a || !b) measured = false;
+    else path += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+
+  return {
+    concentricMs,
+    topHoldMs: times[lastAtTop] - times[peak],
+    eccentricMs,
+    romDegrees,
+    meanConcentricVelocity: romDegrees / (concentricMs / 1000),
+    peakConcentricVelocity: Math.max(peakVelocity, romDegrees / (concentricMs / 1000)),
+    distalSpeed: measured ? path / (concentricMs / 1000) : null,
+  };
+}
