@@ -62,7 +62,7 @@ export function velocityLosses(reps: readonly { velocity: number }[]): number[] 
  * reference load yet, the load ratio is 1. The model learns how strongly dose affects each user, so
  * only its relative size between sets matters.
  */
-export function setDose(set: Pick<SetRecord, "reps" | "load">, referenceLoad: number | null): number {
+export function setDose(set: { reps: readonly { velocity: number }[]; load: number | null }, referenceLoad: number | null): number {
   const loadRatio = set.load && referenceLoad ? set.load / referenceLoad : 1;
   return velocityLosses(set.reps).reduce((sum, loss) => sum + loadRatio * (0.5 + 0.5 * Math.min(1, loss / 0.4)), 0);
 }

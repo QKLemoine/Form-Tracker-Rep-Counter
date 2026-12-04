@@ -173,6 +173,8 @@ function mpcPolicy(threshold: number) {
   };
 }
 
+// PLAN_REPORT=1 npx vitest run src/model/planner.test.ts -t moderate --silent=false prints MPC against the fixed plan per user.
+const report = Boolean((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.PLAN_REPORT);
 const share = (days: { fatigue: number }[], limit: number) => days.filter((d) => d.fatigue <= limit).length / days.length;
 const weeklyDose = (days: { dose: number }[]) => (days.reduce((s, d) => s + d.dose, 0) / days.length) * 7;
 
@@ -186,7 +188,7 @@ describe("closed loop against simulated users", () => {
     for (const seed of seeds) {
       const truth = sampleTrueParams(new Rng(seed));
       const mpc = closedLoop(truth, seed, 12, mpcPolicy(threshold));
-      if (process.env.PLAN_REPORT) {
+      if (report) {
         const fixed = closedLoop(truth, seed, 12, fixedPlan);
         const limit = threshold * truth.p0;
         console.log(`PLAN_REPORT 20% seed ${seed} kD ${truth.kD.toFixed(2)}: mpc dose/wk ${weeklyDose(mpc.slice(21)).toFixed(1)} adapt ${mpc.at(-1)!.adaptation.toFixed(1)} under ${(share(mpc, limit) * 100).toFixed(0)}% | fixed dose/wk ${weeklyDose(fixed.slice(21)).toFixed(1)} adapt ${fixed.at(-1)!.adaptation.toFixed(1)} under ${(share(fixed, limit) * 100).toFixed(0)}%`);

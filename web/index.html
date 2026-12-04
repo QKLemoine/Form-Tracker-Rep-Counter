@@ -57,9 +57,25 @@
         <button id="end-set" type="button" disabled>End set</button>
       </div>
       <div class="controls">
+        <button id="plan-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="plan">Plan</button>
         <button id="history-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="history">History</button>
         <button id="debug-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="debug">Debug</button>
       </div>
+      <section id="plan" class="plan" hidden>
+        <label class="plan-setting">
+          <span>Fatigue limit: <strong id="threshold-value">15%</strong> of your fresh speed</span>
+          <input id="threshold" type="range" min="5" max="30" step="1" value="15" />
+        </label>
+        <fieldset class="plan-setting weekdays">
+          <legend>Days you can train</legend>
+          <div id="weekdays" class="weekday-list"></div>
+        </fieldset>
+        <div id="plan-sides"></div>
+        <p class="debug-help">
+          The plan is rebuilt from your history after every set. Adaptation is predicted performance (your speed at your usual weight), not measured muscle
+          growth. These are suggestions: volume rises by at most 20% a week, and how you feel overrides the plan.
+        </p>
+      </section>
       <section id="history" class="history" hidden>
         <ol id="history-list" class="history-list"></ol>
         <div class="controls">

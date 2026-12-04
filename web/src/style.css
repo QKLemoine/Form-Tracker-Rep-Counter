@@ -257,13 +257,168 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-.history {
+.history,
+.plan {
   width: 100%;
   max-width: 480px;
 }
 
-.history[hidden] {
+.history[hidden],
+.plan[hidden] {
   display: none;
+}
+
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.plan-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.plan-setting input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.weekdays {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.weekdays legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+.weekday-list {
+  display: flex;
+  gap: 6px;
+}
+
+.weekday-list button {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 0;
+}
+
+.weekday-list button[aria-pressed="true"] {
+  background: var(--accent);
+  color: #0b1a12;
+}
+
+.plan-card {
+  padding: 12px;
+  border-radius: 8px;
+  background: #1b1f25;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.45;
+}
+
+.plan-card h2 {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--side);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.plan-card .next {
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+.plan-card .meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.legend {
+  display: flex;
+  gap: 14px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.legend span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  margin-right: 5px;
+  vertical-align: middle;
+  background: var(--swatch);
+}
+
+.chart {
+  width: 100%;
+  height: auto;
+  --fatigue: #f28b82;
+  --adaptation: #4cc38a;
+}
+
+.chart .axis {
+  stroke: #3a414a;
+}
+
+.chart .label {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.chart .label.end {
+  text-anchor: end;
+}
+
+.chart .line {
+  fill: none;
+  stroke-width: 2;
+}
+
+.chart .band {
+  stroke: none;
+  opacity: 0.18;
+}
+
+.chart .fatigue {
+  stroke: var(--fatigue);
+  fill: var(--fatigue);
+}
+
+.chart .adaptation {
+  stroke: var(--adaptation);
+  fill: var(--adaptation);
+}
+
+.chart .line.fatigue,
+.chart .line.adaptation {
+  fill: none;
+}
+
+.chart path.band {
+  stroke: none;
+}
+
+.chart .limit {
+  stroke: var(--fatigue);
+  stroke-dasharray: 4 3;
+}
+
+.chart .tick {
+  stroke: var(--fg);
+  stroke-width: 2;
+}
+
+.chart .dot {
+  fill: var(--fg);
 }
 
 .history-list {
