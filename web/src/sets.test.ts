@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SetTracker, baselineVelocity, setDose, velocityLosses, type RepRecord } from "./sets";
+import { SetTracker, baselineVelocity, setDoses, velocityLosses, type RepRecord } from "./sets";
 import type { RepVelocity } from "./velocity";
 
 const rep = (velocity: number): RepVelocity => ({
@@ -77,19 +77,36 @@ describe("SetTracker", () => {
   });
 });
 
-describe("setDose", () => {
-  it("counts reps near failure more, and heavier sets more", () => {
-    const easy = setDose({ reps: [100, 100, 98].map(record), load: 10 }, 10);
-    const hard = setDose({ reps: [100, 100, 98, 85, 70, 60].map(record), load: 10 }, 10);
-    const heavy = setDose({ reps: [100, 100, 98].map(record), load: 15 }, 10);
-    expect(easy).toBeCloseTo(0.5 + 0.5 + 0.5 + 0.5 * (0.02 / 0.4));
-    expect(hard).toBeGreaterThan(2 * easy);
-    expect(heavy).toBeCloseTo(easy * 1.5);
+describe("setDoses", () => {
+  it("weights stimulus up to 20% velocity loss and fatigue up to 40%", () => {
+    const easy = setDoses({ reps: [100, 100, 98].map(record), load: 10 }, 10);
+    expect(easy.stimulus).toBeCloseTo(1.5 + 0.5 * (0.02 / 0.2));
+    expect(easy.fatigue).toBeCloseTo(1.2 + 1.2 * (0.02 / 0.4));
+    const slow = setDoses({ reps: [100, 100, 55].map(record), load: 10 }, 10);
+    expect(slow.stimulus).toBeCloseTo(2);
+    expect(slow.fatigue).toBeCloseTo(2.4);
+  });
+
+  it("makes long sets cost more fatigue per unit of stimulus", () => {
+    const ratio = (velocities: number[]) => {
+      const d = setDoses({ reps: velocities.map(record), load: 10 }, 10);
+      return d.fatigue / d.stimulus;
+    };
+    const short = ratio([100, 100, 97, 94, 91, 90]);
+    const long = ratio([100, 100, 97, 94, 91, 88, 84, 80, 75, 70, 65, 60]);
+    expect(long).toBeGreaterThan(short * 1.2);
+  });
+
+  it("scales both doses with load", () => {
+    const light = setDoses({ reps: [100, 100, 98].map(record), load: 10 }, 10);
+    const heavy = setDoses({ reps: [100, 100, 98].map(record), load: 15 }, 10);
+    expect(heavy.stimulus).toBeCloseTo(light.stimulus * 1.5);
+    expect(heavy.fatigue).toBeCloseTo(light.fatigue * 1.5);
   });
 
   it("treats a missing load as the reference load", () => {
     const reps = [100, 90].map(record);
-    expect(setDose({ reps, load: null }, 10)).toBe(setDose({ reps, load: 10 }, 10));
-    expect(setDose({ reps, load: 20 }, null)).toBe(setDose({ reps, load: 10 }, 10));
+    expect(setDoses({ reps, load: null }, 10)).toEqual(setDoses({ reps, load: 10 }, 10));
+    expect(setDoses({ reps, load: 20 }, null)).toEqual(setDoses({ reps, load: 10 }, 10));
   });
 });

@@ -3,10 +3,11 @@
 // standard way to see how close a set has come to failure without going there, and it is also what
 // the planner prescribes ("stop the set at 20% velocity loss").
 //
-// The set's training dose (setDose) is what the fitness-fatigue model takes as its input. How much
-// stimulus and fatigue a set causes is not something the camera can measure. setDose is an explicit
-// assumption, documented below, which can be changed in one place.
+// The set's training doses (setDoses) are what the fitness-fatigue model takes as its input. How
+// much stimulus and fatigue a set causes is not something the camera can measure. setDoses is an
+// explicit assumption, documented below, which can be changed in one place.
 
+import type { TrainingDose } from "./model/fitnessFatigue";
 import type { RepVelocity } from "./velocity";
 
 export interface RepRecord {
@@ -54,17 +55,42 @@ export function velocityLosses(reps: readonly { velocity: number }[]): number[] 
   return reps.map((rep) => Math.max(0, (best - rep.velocity) / best));
 }
 
+/** Velocity loss at which a rep's stimulus weight reaches its full value. */
+const STIMULUS_FULL_LOSS = 0.2;
+/** Velocity loss at which a rep's fatigue weight reaches its full value. */
+const FATIGUE_FULL_LOSS = 0.4;
+/** Fatigue weight of a rep at full speed, and of a rep at or past FATIGUE_FULL_LOSS. */
+const FATIGUE_FRESH_WEIGHT = 0.4;
+const FATIGUE_FULL_WEIGHT = 1.6;
+
 /**
- * Training dose of one set: every rep counts (load / reference load), weighted by how close to
- * failure it was, from 0.5 for a rep at full speed up to 1 for a rep 40% or more slower than the
- * set's best. Reps near failure are thought to give the most stimulus, so a set taken to a high
- * velocity loss counts for more than the same reps stopped early. Without a load, or without a
- * reference load yet, the load ratio is 1. The model learns how strongly dose affects each user, so
- * only its relative size between sets matters.
+ * Training doses of one set: what it adds to adaptation (stimulus) and to fatigue. Every rep
+ * counts load / reference load (1 without a load or reference load), weighted by how slow it was
+ * against the set's best:
+ *
+ * - stimulus: from 0.5 for a rep at full speed up to 1 for a rep 20% or more slower. Reps past
+ *   that add stimulus at the same rate, with no extra credit for grinding.
+ * - fatigue: from 0.4 at full speed up to 1.6 for a rep 40% or more slower, so the last reps of
+ *   a long set cost far more fatigue than they add stimulus. At the default 25% cutoff a set's
+ *   two doses come out about equal, so the model's priors (about 10 units a session) fit both.
+ *   Stopping at 10% costs about 0.88 units of fatigue per unit of stimulus; at 40%, about 1.16.
+ *
+ * The shape, not the exact numbers, is what the evidence supports. Stopping squat sets at 20%
+ * velocity loss gave the same strength gains as 40% with 40% fewer reps (Pareja-Blanco et al.
+ * 2017, doi:10.1111/sms.12678), and velocity loss tracks metabolic stress (Sánchez-Medina and
+ * González-Badillo 2011, doi:10.1249/MSS.0b013e318213f880). The weights themselves are
+ * assumptions. The model learns how strongly each dose affects the user, so only the doses'
+ * relative size between sets, and the stimulus-to-fatigue ratio across set lengths, matter.
  */
-export function setDose(set: { reps: readonly { velocity: number }[]; load: number | null }, referenceLoad: number | null): number {
+export function setDoses(set: { reps: readonly { velocity: number }[]; load: number | null }, referenceLoad: number | null): TrainingDose {
   const loadRatio = set.load && referenceLoad ? set.load / referenceLoad : 1;
-  return velocityLosses(set.reps).reduce((sum, loss) => sum + loadRatio * (0.5 + 0.5 * Math.min(1, loss / 0.4)), 0);
+  let stimulus = 0;
+  let fatigue = 0;
+  for (const loss of velocityLosses(set.reps)) {
+    stimulus += loadRatio * (0.5 + 0.5 * Math.min(1, loss / STIMULUS_FULL_LOSS));
+    fatigue += loadRatio * (FATIGUE_FRESH_WEIGHT + (FATIGUE_FULL_WEIGHT - FATIGUE_FRESH_WEIGHT) * Math.min(1, loss / FATIGUE_FULL_LOSS));
+  }
+  return { stimulus, fatigue };
 }
 
 export interface RepUpdate {

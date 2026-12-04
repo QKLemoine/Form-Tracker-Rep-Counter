@@ -69,6 +69,7 @@ const thresholdInput = $<HTMLInputElement>("#threshold");
 const thresholdValue = $<HTMLElement>("#threshold-value");
 const weekdayList = $<HTMLDivElement>("#weekdays");
 const planSides = $<HTMLDivElement>("#plan-sides");
+const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
 const sideEls = (side: Side) => ({
   reps: $<HTMLSpanElement>(`#reps-${side}`),
   match: $<HTMLSpanElement>(`#match-${side}`),
@@ -334,7 +335,7 @@ function updatePlans(): void {
   const now = new Date();
   sidePlans = [];
   for (const side of SIDES) {
-    const model = buildSideModel(sets, side, now);
+    const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
     const today = sameDay(model.startDate, now);
     if (model.sessions > 0) {
       const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
@@ -361,15 +362,23 @@ const describeDate = (date: Date) =>
  */
 function sessionCost(entry: SidePlan): string {
   const { kD } = entry.model.model.parameters();
-  const dose = prescriptionDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION);
+  const dose = prescriptionDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION).fatigue;
   const mean = kD.mean * dose;
   const half = 1.96 * kD.sd * dose;
   return mean - half > 0 ? `a session like this slows you by about ${Math.round(mean)} ± ${Math.round(half)}°/s at first` : "how much a session tires you is not clear yet";
 }
 
+/** The chance of going over the fatigue limit in the next two weeks, in plain words. */
+function describeRisk(risk: number): string {
+  if (!Number.isFinite(risk)) return "the chance of going over your limit could not be worked out";
+  if (risk < 0.01) return "under 1% chance of going over your limit in the next 2 weeks";
+  return `about ${Math.round(risk * 100)}% chance of going over your limit on some day in the next 2 weeks`;
+}
+
 function renderPlan(): void {
   thresholdInput.value = String(Math.round(planSettings.threshold * 100));
   thresholdValue.textContent = `${Math.round(planSettings.threshold * 100)}%`;
+  priorSessionsInput.value = String(Math.min(4, planSettings.priorSessionsPerWeek[exercise.name] ?? 0));
   weekdayList.replaceChildren(
     ...WEEKDAY_NAMES.map((name, day) => {
       const button = document.createElement("button");
@@ -414,7 +423,7 @@ function renderPlan(): void {
       meta.className = "meta";
       meta.textContent = p.learning
         ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
-        : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)}`;
+        : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
       const legend = document.createElement("div");
       legend.className = "legend";
       legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
@@ -740,6 +749,11 @@ thresholdInput.addEventListener("input", () => {
 });
 thresholdInput.addEventListener("change", () => {
   planSettings = { ...planSettings, threshold: Number(thresholdInput.value) / 100 };
+  savePlanSettings(planSettings);
+  updatePlans();
+});
+priorSessionsInput.addEventListener("change", () => {
+  planSettings = { ...planSettings, priorSessionsPerWeek: { ...planSettings.priorSessionsPerWeek, [exercise.name]: Number(priorSessionsInput.value) } };
   savePlanSettings(planSettings);
   updatePlans();
 });

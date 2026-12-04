@@ -22,30 +22,47 @@
  * ----------
  * One filter per exercise, stepped once per day. Its state is z = [A, D, p0, kA, kD]:
  *
- * - Each day A and D decay by exp(−1/τA) and exp(−1/τD) and then gain that day's dose u
- *   (0 on rest days). τA ≈ 42 days and τD ≈ 7 days by default; the time constants are fixed,
- *   not learned, because a few months of 3-sessions-a-week data cannot pin them down.
+ * - Each day A and D decay by exp(−1/τA) and exp(−1/τD). A then gains that day's stimulus dose
+ *   and D its fatigue dose (both 0 on rest days). They are separate because how a set is done
+ *   changes the balance: reps taken close to failure add much more fatigue than stimulus (see
+ *   `setDoses` in sets.ts). Passing one number gives both the same dose, the classic Banister
+ *   form. τA ≈ 42 days and τD ≈ 7 days by default; the time constants are fixed, not learned,
+ *   because a few months of 3-sessions-a-week data cannot pin them down.
  * - p0, kA and kD are learned. They are allowed to drift slowly (a random walk with small
  *   process noise), so the model can follow a user whose response changes over months.
  * - A and D get process noise proportional to the dose, since the dose is itself an estimate.
+ *   Both doses come from the same reps, so a miscounted session errs in both the same way: that
+ *   part of the noise is fully correlated between A and D. Treating it as independent would let
+ *   the filter believe it can tell A and D apart better than it can.
  * - At most one readiness measurement per day. The caller passes its noise variance R and can
  *   inflate it for a shaky measurement (few reps, poor tracking).
  * - Outliers are down-weighted Huber-style (see `ekf.ts`) instead of being trusted in full.
  *
  * Assumptions worth knowing
- * - A and D start near zero: training before the app was installed is folded into p0.
+ * - A and D start near zero. For a user who already trained, `trainingModel.ts` first steps the
+ *   model through the training they describe (a preload), with wide dose uncertainty.
  * - The parameters are Gaussian, so kA or kD can briefly go negative early on even though a
  *   negative response makes no physical sense. Read early estimates through their intervals.
  * - The default priors assume a typical session dose of about 10 dose units and readiness around
  *   200 deg/s. If the dose scale in `sets.ts` differs, pass priors to match.
  * - Order within a day: `observe()` the readiness measured at the start of that day's session
- *   (before its dose), then `stepDay(dose)` at the end of the day to move to tomorrow.
+ *   (before its doses), then `stepDay(dose)` at the end of the day to move to tomorrow.
  *
  * All intervals are linearised: the variance of a derived value g(z) is ∇gᵀ P ∇g.
  */
 
 import { ExtendedKalmanFilter, type UpdateResult } from "./ekf";
 import { diag, isFiniteMatrix, quadraticForm, type Matrix, type Vector } from "./linalg";
+
+/** One day's training: what builds adaptation and what builds fatigue, in dose units. */
+export interface TrainingDose {
+  stimulus: number;
+  fatigue: number;
+}
+
+/** A dose given as one number counts the same for stimulus and fatigue. */
+export const asTrainingDose = (dose: number | TrainingDose): TrainingDose =>
+  typeof dose === "number" ? { stimulus: dose, fatigue: dose } : dose;
 
 export interface Prior {
   mean: number;
@@ -175,19 +192,28 @@ export class FitnessFatigueModel {
     return this.dayCount;
   }
 
-  /** Ends the current day: decays A and D, adds `dose` (0 on rest days) to both. */
-  stepDay(dose: number): void {
-    if (!Number.isFinite(dose) || dose < 0) {
-      throw new RangeError(`Dose must be a finite number ≥ 0, got ${dose}`);
+  /**
+   * Ends the current day: decays A and D, adds the stimulus dose to A and the fatigue dose to D
+   * (0 on rest days). `doseFraction` overrides how uncertain the dose is, as a fraction of it,
+   * for days whose training is only roughly known.
+   */
+  stepDay(dose: number | TrainingDose, doseFraction = this.config.processNoise.doseFraction): void {
+    const { stimulus, fatigue } = asTrainingDose(dose);
+    if (![stimulus, fatigue, doseFraction].every((v) => Number.isFinite(v) && v >= 0)) {
+      throw new RangeError(`Doses must be finite numbers ≥ 0, got ${JSON.stringify(dose)}`);
     }
     const { tauA, tauD, processNoise: q } = this.config;
     const a = Math.exp(-1 / tauA);
     const d = Math.exp(-1 / tauD);
-    const traceVar = (q.doseFraction * dose) ** 2 + q.traceFloor ** 2;
+    const qA = doseFraction * stimulus;
+    const qD = doseFraction * fatigue;
+    const floor = q.traceFloor ** 2;
+    const Q = diag([qA * qA + floor, qD * qD + floor, q.p0 ** 2, q.kA ** 2, q.kD ** 2]);
+    Q[IDX.A][IDX.D] = Q[IDX.D][IDX.A] = qA * qD;
     this.filter.predict(
-      (z) => [z[IDX.A] * a + dose, z[IDX.D] * d + dose, z[IDX.p0], z[IDX.kA], z[IDX.kD]],
+      (z) => [z[IDX.A] * a + stimulus, z[IDX.D] * d + fatigue, z[IDX.p0], z[IDX.kA], z[IDX.kD]],
       () => diag([a, d, 1, 1, 1]),
-      diag([traceVar, traceVar, q.p0 ** 2, q.kA ** 2, q.kD ** 2]),
+      Q,
     );
     this.dayCount += 1;
     this.observed = false;

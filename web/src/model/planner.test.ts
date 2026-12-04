@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { FitnessFatigueModel } from "./fitnessFatigue";
+import { FitnessFatigueModel, type TrainingDose } from "./fitnessFatigue";
 import {
   DEFAULT_PLANNER_CONFIG,
   LEARNING_PRESCRIPTION,
+  breachRisk,
   candidateSchedules,
   frontier,
   plan,
@@ -11,19 +12,32 @@ import {
   type PlannerConfig,
   type Prescription,
 } from "./planner";
-import { Rng, sampleTrueParams, type TrueParams } from "./simulate";
+import { BanisterTrainee, MismatchedTrainee, Rng, sampleMismatchParams, sampleTrueParams, type SimulatedTrainee, type TrueParams } from "./simulate";
 
 describe("prescriptionDose", () => {
   it("puts a default session near the 10 units the model's priors assume", () => {
     const dose = prescriptionDose(LEARNING_PRESCRIPTION);
-    expect(dose).toBeGreaterThan(7);
-    expect(dose).toBeLessThan(13);
+    for (const value of [dose.stimulus, dose.fatigue]) {
+      expect(value).toBeGreaterThan(7);
+      expect(value).toBeLessThan(15);
+    }
   });
 
   it("rises with sets and with the cutoff, and is zero for no sets", () => {
-    expect(prescriptionDose({ sets: 4, cutoff: 0.2 })).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 }));
-    expect(prescriptionDose({ sets: 3, cutoff: 0.4 })).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 }));
-    expect(prescriptionDose({ sets: 0, cutoff: 0.2 })).toBe(0);
+    for (const part of ["stimulus", "fatigue"] as const) {
+      expect(prescriptionDose({ sets: 4, cutoff: 0.2 })[part]).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 })[part]);
+      expect(prescriptionDose({ sets: 3, cutoff: 0.4 })[part]).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 })[part]);
+    }
+    expect(prescriptionDose({ sets: 0, cutoff: 0.2 })).toEqual({ stimulus: 0, fatigue: 0 });
+  });
+
+  it("costs more fatigue per unit of stimulus the later a set stops", () => {
+    const ratio = (cutoff: number) => {
+      const d = prescriptionDose({ sets: 1, cutoff });
+      return d.fatigue / d.stimulus;
+    };
+    expect(ratio(0.2)).toBeGreaterThan(ratio(0.1));
+    expect(ratio(0.4)).toBeGreaterThan(ratio(0.2) * 1.15);
   });
 });
 
@@ -53,22 +67,20 @@ describe("candidateSchedules", () => {
   });
 });
 
+const NO_DOSE: TrainingDose = { stimulus: 0, fatigue: 0 };
 const withDefaults = (overrides: Partial<PlannerConfig>): PlannerConfig => ({ ...DEFAULT_PLANNER_CONFIG, ...overrides });
 
 /** A model that has seen a few weeks of steady training from a known user, so plans are about that user. */
 function trainedModel(truth: TrueParams, weeks = 6): FitnessFatigueModel {
   const model = new FitnessFatigueModel();
-  const rng = new Rng(7);
-  let A = 0;
-  let D = 0;
+  const user = new BanisterTrainee(truth, new Rng(7));
   const dose = prescriptionDose(LEARNING_PRESCRIPTION);
   for (let day = 0; day < weeks * 7; day++) {
     const train = [1, 3, 5].includes(day % 7);
-    if (train) model.observe(truth.p0 + truth.kA * A - truth.kD * D + rng.normal(0, truth.noiseSd), truth.noiseSd ** 2);
-    const u = train ? dose : 0;
+    if (train) model.observe(user.measure(), truth.noiseSd ** 2);
+    const u = train ? dose : NO_DOSE;
     model.stepDay(u);
-    A = A * Math.exp(-1 / truth.tauA) + u;
-    D = D * Math.exp(-1 / truth.tauD) + u;
+    user.step(u);
   }
   return model;
 }
@@ -76,7 +88,7 @@ function trainedModel(truth: TrueParams, weeks = 6): FitnessFatigueModel {
 describe("plan", () => {
   const truth = sampleTrueParams(new Rng(1), { p0: 200, kA: 0.15, kD: 0.8 });
   const model = trainedModel(truth);
-  const input = { model, startWeekday: 0, recentWeeklyDose: 3 * prescriptionDose(LEARNING_PRESCRIPTION), learning: false };
+  const input = { model, startWeekday: 0, recentWeeklyDose: 3 * prescriptionDose(LEARNING_PRESCRIPTION).fatigue, learning: false };
 
   it("keeps the fatigue bound under the threshold and acts on the first session only", () => {
     const result = plan(input, withDefaults({ fatigueThreshold: 0.25 }));
@@ -112,7 +124,30 @@ describe("plan", () => {
 
   it("caps how fast weekly volume can rise", () => {
     const result = plan({ ...input, recentWeeklyDose: 10 });
-    expect(result.best.firstWeekDose).toBeLessThanOrEqual(Math.max(12, 3 * prescriptionDose(LEARNING_PRESCRIPTION)) + 1e-9);
+    expect(result.best.firstWeekDose).toBeLessThanOrEqual(Math.max(12, 3 * prescriptionDose(LEARNING_PRESCRIPTION).fatigue) + 1e-9);
+  });
+
+  it("waits out leftover fatigue for a few days instead of resting the whole horizon", () => {
+    const result = plan(input, withDefaults({ fatigueThreshold: 0.15 }));
+    expect(result.overThreshold).toBe(true);
+    expect(result.next).not.toBeNull();
+    expect(result.best.candidate.startDelay).toBeGreaterThan(0);
+  });
+
+  it("reports the joint risk of going over the limit, which grows with the plan's volume", () => {
+    const limit = 0.25 * model.parameters().p0.mean;
+    const config = withDefaults({ fatigueThreshold: 0.25 });
+    const candidates = candidateSchedules(config, 0);
+    const light = candidates.find((c) => c.sessionsPerWeek === 1 && c.sets === 2 && c.cutoff === 0.1 && c.startDelay === 0)!;
+    const heavy = candidates.find((c) => c.sessionsPerWeek === 3 && c.sets === 6 && c.cutoff === 0.4 && c.startDelay === 0 && !c.lighterFirstWeek)!;
+    expect(breachRisk(model, candidates[0], config, limit)).toBe(0);
+    expect(breachRisk(model, heavy, config, limit)).toBeGreaterThan(breachRisk(model, light, config, limit));
+    expect(breachRisk(model, heavy, config, limit)).toBeGreaterThan(0.5);
+    // Seeded: the same model and plan give the same number.
+    expect(breachRisk(model, heavy, config, limit)).toBe(breachRisk(model, heavy, config, limit));
+    const result = plan(input, config);
+    expect(result.risk).toBeGreaterThanOrEqual(0);
+    expect(result.risk).toBeLessThan(0.5);
   });
 
   it("rests when even resting can't bring fatigue under a tiny threshold", () => {
@@ -132,28 +167,40 @@ describe("plan", () => {
   });
 });
 
-/** Train a simulated user for `weeks`, choosing each day's session with `choose`. Returns the true daily state. */
-function closedLoop(truth: TrueParams, seed: number, weeks: number, choose: (model: FitnessFatigueModel, day: number, sessions: number, recentDose: number) => Prescription | null) {
-  const rng = new Rng(seed);
-  const model = new FitnessFatigueModel();
-  let A = 0;
-  let D = 0;
+/** One simulated day of closed-loop training. */
+interface LoopDay {
+  /** Fatigue dose given that day. */
+  dose: number;
+  fatigue: number;
+  adaptation: number;
+  /** Whether the filter's 90% interval for true readiness covered it, on measured days. */
+  covered: boolean | null;
+  nis: number | null;
+}
+
+/**
+ * Train a simulated user for `weeks`, choosing each day's session with `choose`. The filter sees
+ * only the user's measurements, with the measurement noise the app would assume (`R`).
+ */
+function closedLoop(user: SimulatedTrainee, R: number, weeks: number, choose: (model: FitnessFatigueModel, day: number, sessions: number, recentDose: number) => Prescription | null): LoopDay[] {
+  const model = new FitnessFatigueModel({ prior: { p0: { mean: user.baseline, sd: 0.25 * user.baseline } } });
   let sessions = 0;
-  const doses: number[] = [];
-  const days: { dose: number; fatigue: number; adaptation: number }[] = [];
+  const days: LoopDay[] = [];
   for (let day = 0; day < weeks * 7; day++) {
-    const recentDose = doses.slice(-7).reduce((s, d) => s + d, 0);
+    const recentDose = days.slice(-7).reduce((s, d) => s + d.dose, 0);
     const p = choose(model, day, sessions, recentDose);
-    const dose = p ? prescriptionDose(p) : 0;
-    if (dose > 0) {
-      model.observe(truth.p0 + truth.kA * A - truth.kD * D + rng.normal(0, truth.noiseSd), truth.noiseSd ** 2);
+    const dose = p ? prescriptionDose(p) : NO_DOSE;
+    let covered: boolean | null = null;
+    let nis: number | null = null;
+    if (p) {
+      const r = model.readiness();
+      covered = Math.abs(user.readiness - r.mean) <= 1.645 * r.sd;
+      nis = model.observe(user.measure(), R).nis;
       sessions += 1;
     }
+    days.push({ dose: dose.fatigue, fatigue: user.fatigueEffect, adaptation: user.adaptationEffect, covered, nis });
     model.stepDay(dose);
-    doses.push(dose);
-    A = A * Math.exp(-1 / truth.tauA) + dose;
-    D = D * Math.exp(-1 / truth.tauD) + dose;
-    days.push({ dose, fatigue: truth.kD * D, adaptation: truth.kA * A });
+    user.step(dose);
   }
   return days;
 }
@@ -167,6 +214,8 @@ const seeds = [11, 12, 13, 14, 15, 16];
 function mpcPolicy(threshold: number) {
   const config = withDefaults({ fatigueThreshold: threshold, trainingWeekdays: [1, 2, 3, 4, 5] });
   return (model: FitnessFatigueModel, day: number, sessions: number, recentDose: number): Prescription | null => {
+    // A plan can only start today on a day the user can train.
+    if (!config.trainingWeekdays.includes(day % 7)) return null;
     const learning = sessions < LEARNING_SESSIONS;
     const result = plan({ model, startWeekday: day % 7, recentWeeklyDose: recentDose, learning }, config);
     return result.next?.dayOffset === 0 ? result.next.prescription : null;
@@ -187,9 +236,9 @@ describe("closed loop against simulated users", () => {
     const threshold = 0.2;
     for (const seed of seeds) {
       const truth = sampleTrueParams(new Rng(seed));
-      const mpc = closedLoop(truth, seed, 12, mpcPolicy(threshold));
+      const mpc = closedLoop(new BanisterTrainee(truth, new Rng(seed)), truth.noiseSd ** 2, 12, mpcPolicy(threshold));
       if (report) {
-        const fixed = closedLoop(truth, seed, 12, fixedPlan);
+        const fixed = closedLoop(new BanisterTrainee(truth, new Rng(seed)), truth.noiseSd ** 2, 12, fixedPlan);
         const limit = threshold * truth.p0;
         console.log(`PLAN_REPORT 20% seed ${seed} kD ${truth.kD.toFixed(2)}: mpc dose/wk ${weeklyDose(mpc.slice(21)).toFixed(1)} adapt ${mpc.at(-1)!.adaptation.toFixed(1)} under ${(share(mpc, limit) * 100).toFixed(0)}% | fixed dose/wk ${weeklyDose(fixed.slice(21)).toFixed(1)} adapt ${fixed.at(-1)!.adaptation.toFixed(1)} under ${(share(fixed, limit) * 100).toFixed(0)}%`);
       }
@@ -201,8 +250,8 @@ describe("closed loop against simulated users", () => {
     const threshold = 0.12;
     const truth = sampleTrueParams(new Rng(3), { kD: 1.3 });
     const limit = threshold * truth.p0;
-    const fixed = closedLoop(truth, 3, 12, fixedPlan);
-    const mpc = closedLoop(truth, 3, 12, mpcPolicy(threshold));
+    const fixed = closedLoop(new BanisterTrainee(truth, new Rng(3)), truth.noiseSd ** 2, 12, fixedPlan);
+    const mpc = closedLoop(new BanisterTrainee(truth, new Rng(3)), truth.noiseSd ** 2, 12, mpcPolicy(threshold));
     expect(share(fixed, limit)).toBeLessThan(0.8);
     // Training days in the learning weeks follow the fixed plan; after that MPC keeps under the limit.
     expect(share(mpc.slice(21), limit)).toBeGreaterThanOrEqual(0.95);
@@ -213,11 +262,53 @@ describe("closed loop against simulated users", () => {
     let better = 0;
     for (const seed of seeds) {
       const truth = sampleTrueParams(new Rng(seed));
-      const fixed = closedLoop(truth, seed, 12, fixedPlan);
-      const mpc = closedLoop(truth, seed, 12, mpcPolicy(threshold));
+      const fixed = closedLoop(new BanisterTrainee(truth, new Rng(seed)), truth.noiseSd ** 2, 12, fixedPlan);
+      const mpc = closedLoop(new BanisterTrainee(truth, new Rng(seed)), truth.noiseSd ** 2, 12, mpcPolicy(threshold));
       expect(share(mpc, threshold * truth.p0)).toBeGreaterThanOrEqual(0.95);
       if (weeklyDose(mpc.slice(21)) > weeklyDose(fixed.slice(21)) && mpc.at(-1)!.adaptation > fixed.at(-1)!.adaptation) better += 1;
     }
     expect(better).toBeGreaterThanOrEqual(seeds.length - 1);
   });
 }, 120000);
+
+// The users above follow the filter's own model, the best case. These do not: two fatigue
+// timescales, a fatigue response that grows with recent load, an adaptation time constant other
+// than 42 days, day-to-day readiness swings and heavy-tailed noise (MismatchedTrainee). The filter
+// is given the measurement noise the app assumes, (0.08 × speed)², which is wider than the
+// simulated noise and so partly covers for the model being wrong. Measured on 10 users at a 20%
+// limit: MPC kept fatigue under the limit on at least 93% of days for every one, against 51% for
+// the fixed plan's worst; readiness intervals covered the truth on a median 91% of sessions. With
+// the true noise variance instead, coverage falls to a median 60%: the filter is overconfident
+// when its model is wrong, and the app's R is what hides that.
+describe("closed loop against users the model does not describe", () => {
+  const mismatchSeeds = [21, 22, 23, 24, 25, 26];
+  const user = (seed: number) => new MismatchedTrainee(sampleMismatchParams(new Rng(seed)), new Rng(seed + 100));
+  const appR = (u: SimulatedTrainee) => (0.08 * u.baseline) ** 2;
+
+  it("keeps fatigue under a 20% limit on at least 90% of days, where the fixed plan does not", () => {
+    const threshold = 0.2;
+    let fixedWorst = 1;
+    for (const seed of mismatchSeeds) {
+      const u = user(seed);
+      const limit = threshold * u.baseline;
+      const mpc = closedLoop(u, appR(u), 12, mpcPolicy(threshold));
+      const fixed = closedLoop(user(seed), appR(u), 12, fixedPlan);
+      expect(share(mpc, limit)).toBeGreaterThanOrEqual(0.9);
+      fixedWorst = Math.min(fixedWorst, share(fixed, limit));
+    }
+    expect(fixedWorst).toBeLessThan(0.8);
+  });
+
+  it("keeps readiness intervals roughly calibrated with the app's measurement noise", () => {
+    const coverage: number[] = [];
+    for (const seed of mismatchSeeds) {
+      const u = user(seed);
+      const measured = closedLoop(u, appR(u), 12, mpcPolicy(0.2)).filter((d) => d.covered !== null);
+      coverage.push(measured.filter((d) => d.covered).length / measured.length);
+    }
+    coverage.sort((a, b) => a - b);
+    expect(coverage[0]).toBeGreaterThanOrEqual(0.75);
+    expect(coverage[Math.floor(coverage.length / 2)]).toBeGreaterThanOrEqual(0.85);
+  });
+}, 300000);
+

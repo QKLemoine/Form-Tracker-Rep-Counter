@@ -61,6 +61,34 @@ describe("FitnessFatigueModel basics", () => {
     expect(m.day).toBe(2);
   });
 
+  it("adds the stimulus dose to adaptation and the fatigue dose to fatigue", () => {
+    const m = new FitnessFatigueModel();
+    m.stepDay({ stimulus: 6, fatigue: 9 });
+    const { A, D } = m.parameters();
+    expect(A.mean).toBeCloseTo(6);
+    expect(D.mean).toBeCloseTo(9);
+    expect(() => m.stepDay({ stimulus: 1, fatigue: -1 })).toThrow(RangeError);
+  });
+
+  it("treats a dose error as shared by adaptation and fatigue", () => {
+    const correlation = (m: FitnessFatigueModel) => {
+      const P = m.snapshot().P;
+      return P[0][1] / Math.sqrt(P[0][0] * P[1][1]);
+    };
+    const trained = new FitnessFatigueModel({ prior: { A: { mean: 0, sd: 0.01 }, D: { mean: 0, sd: 0.01 } } });
+    trained.stepDay(10);
+    // Dose noise (0.1·10)² = 1 against a floor of 0.01: almost entirely shared.
+    expect(correlation(trained)).toBeGreaterThan(0.95);
+    const rested = new FitnessFatigueModel({ prior: { A: { mean: 0, sd: 0.01 }, D: { mean: 0, sd: 0.01 } } });
+    rested.stepDay(0);
+    expect(Math.abs(correlation(rested))).toBeLessThan(1e-9);
+    const vague = new FitnessFatigueModel();
+    vague.stepDay(10, 0.5);
+    const usual = new FitnessFatigueModel();
+    usual.stepDay(10);
+    expect(vague.parameters().A.sd).toBeGreaterThan(usual.parameters().A.sd);
+  });
+
   it("reports readiness and effects consistent with each other", () => {
     const m = new FitnessFatigueModel();
     for (let i = 0; i < 10; i++) m.stepDay(i % 2 ? 0 : 10);
