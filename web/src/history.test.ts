@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  addSets,
+  dayKey,
+  exportHistory,
+  importHistory,
+  loadHistory,
+  loadLoadPreference,
+  parseSets,
+  referenceLoad,
+  saveLoadPreference,
+  trainingDays,
+} from "./history";
+import type { SetRecord } from "./sets";
+
+const set = (startedAt: number, load: number | null = 10, side: "left" | "right" = "right"): SetRecord => ({
+  side,
+  startedAt,
+  endedAt: startedAt + 20000,
+  load,
+  reps: [
+    { t: startedAt, velocity: 100, concentricMs: 600, romDegrees: 60 },
+    { t: startedAt + 20000, velocity: 80, concentricMs: 750, romDegrees: 60 },
+  ],
+  velocityLoss: 0.2,
+});
+
+let items: Map<string, string>;
+function stubStorage(overrides: Partial<Storage> = {}) {
+  items = new Map();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => items.get(k) ?? null,
+    setItem: (k: string, v: string) => void items.set(k, v),
+    ...overrides,
+  });
+}
+beforeEach(() => stubStorage());
+afterEach(() => vi.unstubAllGlobals());
+
+describe("parseSets", () => {
+  it("parses what is stored", () => {
+    expect(parseSets(JSON.stringify([set(1), set(2, null)]))).toEqual([set(1), set(2, null)]);
+  });
+
+  it.each([
+    ["nothing", null],
+    ["not JSON", "{"],
+    ["not a list", "{}"],
+    ["unknown side", JSON.stringify([{ ...set(1), side: "up" }])],
+    ["no reps", JSON.stringify([{ ...set(1), reps: [] }])],
+    ["a bad rep", JSON.stringify([{ ...set(1), reps: [{ t: 1, velocity: "fast", concentricMs: 1, romDegrees: 1 }] }])],
+    ["zero load", JSON.stringify([{ ...set(1), load: 0 }])],
+    ["one bad set among good ones", JSON.stringify([set(1), { ...set(2), startedAt: null }])],
+  ])("rejects %s", (_name, json) => {
+    expect(parseSets(json)).toBeNull();
+  });
+});
+
+describe("the log", () => {
+  it("adds sets in time order and skips ones already logged", () => {
+    expect(addSets("bicep_curl", [set(2000), set(1000)])).toBe(2);
+    expect(addSets("bicep_curl", [set(1000), set(1000, 10, "left")])).toBe(1);
+    expect(loadHistory("bicep_curl").map((s) => [s.startedAt, s.side])).toEqual([
+      [1000, "right"],
+      [1000, "left"],
+      [2000, "right"],
+    ]);
+    expect(loadHistory("squat")).toEqual([]);
+  });
+
+  it("reports a refusal to store", () => {
+    stubStorage({ setItem: () => { throw new Error("quota"); } });
+    expect(addSets("bicep_curl", [set(1)])).toBeNull();
+    expect(loadHistory("bicep_curl")).toEqual([]);
+  });
+
+  it("round-trips through export and import", () => {
+    addSets("bicep_curl", [set(1000), set(2000)]);
+    addSets("squat", [set(3000, 60)]);
+    const file = JSON.stringify(exportHistory(["bicep_curl", "squat"], new Date(0)));
+    stubStorage();
+    expect(importHistory(file, ["bicep_curl", "squat"])).toEqual({ bicep_curl: 2, squat: 1 });
+    expect(loadHistory("bicep_curl")).toEqual([set(1000), set(2000)]);
+    expect(loadHistory("squat")).toEqual([set(3000, 60)]);
+    // Importing the same file again adds nothing.
+    expect(importHistory(file, ["bicep_curl", "squat"])).toEqual({ bicep_curl: 0, squat: 0 });
+  });
+
+  it("rejects a malformed import without changing anything", () => {
+    addSets("bicep_curl", [set(1000)]);
+    const bad = JSON.stringify({ format: "form-trainer-history", version: 1, exercises: { bicep_curl: [set(5000)], squat: [{ nope: 1 }] } });
+    expect(importHistory(bad, ["bicep_curl", "squat"])).toBeNull();
+    expect(importHistory("not json", ["bicep_curl"])).toBeNull();
+    expect(importHistory(JSON.stringify({ format: "other", version: 1, exercises: {} }), ["bicep_curl"])).toBeNull();
+    expect(loadHistory("bicep_curl")).toEqual([set(1000)]);
+  });
+});
+
+describe("helpers", () => {
+  it("takes the median entered load as the reference", () => {
+    expect(referenceLoad([])).toBeNull();
+    expect(referenceLoad([set(1, null)])).toBeNull();
+    expect(referenceLoad([set(1, 10), set(2, null), set(3, 14), set(4, 12)])).toBe(12);
+    expect(referenceLoad([set(1, 10), set(2, 14)])).toBe(12);
+  });
+
+  it("groups sets by local calendar day", () => {
+    const morning = new Date(2026, 11, 1, 9).getTime();
+    const evening = new Date(2026, 11, 1, 20).getTime();
+    const next = new Date(2026, 11, 2, 9).getTime();
+    expect(dayKey(morning)).toBe("2026-12-01");
+    const days = trainingDays([set(next), set(evening), set(morning)]);
+    expect(days.map((d) => [d.day, d.sets.length])).toEqual([
+      ["2026-12-01", 2],
+      ["2026-12-02", 1],
+    ]);
+  });
+
+  it("remembers the weight and unit per exercise", () => {
+    expect(loadLoadPreference("bicep_curl")).toEqual({ kg: null, unit: "kg" });
+    saveLoadPreference("bicep_curl", { kg: 9.07, unit: "lb" });
+    expect(loadLoadPreference("bicep_curl")).toEqual({ kg: 9.07, unit: "lb" });
+    expect(loadLoadPreference("squat")).toEqual({ kg: null, unit: "kg" });
+  });
+});
