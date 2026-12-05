@@ -39,7 +39,8 @@ export function parseGolden(json: string | null): GoldenRep | null {
   return { side, frames: frames as Frame[] };
 }
 
-function load<T>(storageKey: string, parse: (json: string | null) => T | null): T | null {
+/** Read and parse one localStorage entry, or null if it is missing, malformed or storage is blocked. */
+export function load<T>(storageKey: string, parse: (json: string | null) => T | null): T | null {
   try {
     return parse(localStorage.getItem(storageKey));
   } catch {
@@ -47,7 +48,8 @@ function load<T>(storageKey: string, parse: (json: string | null) => T | null): 
   }
 }
 
-function save(storageKey: string, value: unknown): boolean {
+/** Store a value as JSON; false if the browser refused. */
+export function save(storageKey: string, value: unknown): boolean {
   try {
     localStorage.setItem(storageKey, JSON.stringify(value));
     return true;

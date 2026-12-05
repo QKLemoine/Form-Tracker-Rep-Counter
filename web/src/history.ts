@@ -1,0 +1,169 @@
+// The training log: every finished set, per exercise, in the browser's localStorage. Only per-set
+// summaries are kept (weight, and each rep's velocity and timing), never video or landmarks, so
+// years of training stay well under the storage limit. Export and import move it between devices
+// and keep it safe from the browser clearing site data; the fitness-fatigue model is fitted from it.
+
+import type { RepRecord, SetRecord } from "./sets";
+import { load, save } from "./storage";
+
+const historyKey = (exerciseName: string) => `form-trainer:history:v1:${exerciseName}`;
+const loadKey = (exerciseName: string) => `form-trainer:load:v1:${exerciseName}`;
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+function parseRep(data: unknown): RepRecord | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { t, velocity, concentricMs, romDegrees } = data as Record<string, unknown>;
+  if (![t, velocity, concentricMs, romDegrees].every(isFiniteNumber)) return null;
+  return { t: t as number, velocity: velocity as number, concentricMs: concentricMs as number, romDegrees: romDegrees as number };
+}
+
+/** One stored set, or null if anything about it is malformed. */
+export function parseSet(data: unknown): SetRecord | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { side, startedAt, endedAt, load: weight, reps, velocityLoss } = data as Record<string, unknown>;
+  if (side !== "left" && side !== "right") return null;
+  if (![startedAt, endedAt, velocityLoss].every(isFiniteNumber)) return null;
+  if (weight !== null && !(isFiniteNumber(weight) && weight > 0)) return null;
+  if (!Array.isArray(reps) || reps.length === 0) return null;
+  const parsed = reps.map(parseRep);
+  if (parsed.some((rep) => rep === null)) return null;
+  return { side, startedAt: startedAt as number, endedAt: endedAt as number, load: weight as number | null, reps: parsed as RepRecord[], velocityLoss: velocityLoss as number };
+}
+
+/** A stored list of sets, or null if it is not one. One malformed set rejects the whole list, so nothing is silently half-read. */
+export function parseSets(json: string | null): SetRecord[] | null {
+  if (!json) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(data)) return null;
+  const sets = data.map(parseSet);
+  return sets.some((set) => set === null) ? null : (sets as SetRecord[]);
+}
+
+/** Every logged set of an exercise, oldest first; empty if none, or if storage is blocked. */
+export function loadHistory(exerciseName: string): SetRecord[] {
+  return load(historyKey(exerciseName), parseSets) ?? [];
+}
+
+const sameSet = (a: SetRecord, b: SetRecord) => a.side === b.side && a.startedAt === b.startedAt;
+const byStart = (a: SetRecord, b: SetRecord) => a.startedAt - b.startedAt;
+
+/** Add sets to an exercise's log, skipping any already in it. Returns how many were new, or null if the browser refused to store them. */
+export function addSets(exerciseName: string, sets: readonly SetRecord[]): number | null {
+  const existing = loadHistory(exerciseName);
+  const fresh = sets.filter((set) => !existing.some((old) => sameSet(old, set)));
+  if (fresh.length === 0) return 0;
+  return save(historyKey(exerciseName), [...existing, ...fresh].sort(byStart)) ? fresh.length : null;
+}
+
+export interface HistoryExport {
+  format: "form-trainer-history";
+  version: 1;
+  exportedAt: string;
+  exercises: Record<string, SetRecord[]>;
+}
+
+/** Everything logged for the given exercises, as one file's contents. */
+export function exportHistory(exerciseNames: readonly string[], now = new Date()): HistoryExport {
+  return {
+    format: "form-trainer-history",
+    version: 1,
+    exportedAt: now.toISOString(),
+    exercises: Object.fromEntries(exerciseNames.map((name) => [name, loadHistory(name)])),
+  };
+}
+
+/**
+ * Merge an exported file into the log. Returns how many sets were new per exercise, or null if the
+ * file is not a valid export (then nothing is changed). Exercises this app doesn't know are skipped.
+ */
+export function importHistory(json: string, exerciseNames: readonly string[]): Record<string, number> | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof data !== "object" || data === null) return null;
+  const { format, version, exercises } = data as Record<string, unknown>;
+  if (format !== "form-trainer-history" || version !== 1 || typeof exercises !== "object" || exercises === null) return null;
+  const parsed: Record<string, SetRecord[]> = {};
+  for (const name of exerciseNames) {
+    const sets = (exercises as Record<string, unknown>)[name];
+    if (sets === undefined) continue;
+    const valid = parseSets(JSON.stringify(sets));
+    if (!valid) return null;
+    parsed[name] = valid;
+  }
+  const added: Record<string, number> = {};
+  for (const [name, sets] of Object.entries(parsed)) {
+    const count = addSets(name, sets);
+    if (count === null) return null;
+    added[name] = count;
+  }
+  return added;
+}
+
+/** The weight most often trained with, used as the reference load for dose: the median of the logged loads, or null if none were entered. */
+export function referenceLoad(sets: readonly Pick<SetRecord, "load">[]): number | null {
+  const loads = sets.map((set) => set.load).filter((v): v is number => v !== null).sort((a, b) => a - b);
+  if (loads.length === 0) return null;
+  const mid = Math.floor(loads.length / 2);
+  return loads.length % 2 ? loads[mid] : (loads[mid - 1] + loads[mid]) / 2;
+}
+
+/** The calendar day a time falls on, in the device's time zone, as YYYY-MM-DD. */
+export function dayKey(t: number): string {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export interface TrainingDay {
+  day: string;
+  sets: SetRecord[];
+}
+
+/** Sets grouped by calendar day, oldest first. */
+export function trainingDays(sets: readonly SetRecord[]): TrainingDay[] {
+  const days = new Map<string, SetRecord[]>();
+  for (const set of [...sets].sort(byStart)) {
+    const key = dayKey(set.startedAt);
+    days.set(key, [...(days.get(key) ?? []), set]);
+  }
+  return [...days].map(([day, daySets]) => ({ day, sets: daySets }));
+}
+
+export type WeightUnit = "kg" | "lb";
+export const KG_PER_LB = 0.45359237;
+
+export interface LoadPreference {
+  /** The weight last entered, in kg, or null if none. */
+  kg: number | null;
+  unit: WeightUnit;
+}
+
+function parseLoadPreference(json: string | null): LoadPreference | null {
+  if (!json) return null;
+  try {
+    const { kg, unit } = JSON.parse(json) as Record<string, unknown>;
+    if (unit !== "kg" && unit !== "lb") return null;
+    if (kg !== null && !(isFiniteNumber(kg) && kg > 0)) return null;
+    return { kg: kg as number | null, unit };
+  } catch {
+    return null;
+  }
+}
+
+/** The weight and unit last used for an exercise. */
+export function loadLoadPreference(exerciseName: string): LoadPreference {
+  return load(loadKey(exerciseName), parseLoadPreference) ?? { kg: null, unit: "kg" };
+}
+
+export function saveLoadPreference(exerciseName: string, preference: LoadPreference): boolean {
+  return save(loadKey(exerciseName), preference);
+}
