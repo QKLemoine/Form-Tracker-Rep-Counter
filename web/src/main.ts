@@ -105,6 +105,11 @@ const thresholdValue = $<HTMLElement>("#threshold-value");
 const weekdayList = $<HTMLDivElement>("#weekdays");
 const planSides = $<HTMLDivElement>("#plan-sides");
 const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
+const trainTab = $<HTMLButtonElement>("#train-tab");
+const trainView = $<HTMLElement>("#train");
+const appHeader = $<HTMLElement>(".app-header");
+const setCard = $<HTMLElement>("#set-card");
+const tabBar = $<HTMLElement>(".tabbar");
 const sideEls = (side: Side) => ({
   reps: $<HTMLSpanElement>(`#reps-${side}`),
   match: $<HTMLSpanElement>(`#match-${side}`),
@@ -267,14 +272,26 @@ async function startCamera(): Promise<void> {
   }
 }
 
+/** Page side padding (style.css --page-pad) and the vertical room around the stage that fitStage keeps clear. */
+const PAGE_PAD = 20;
+const STATUS_LINE = 22;
+const STAGE_GAPS = 64;
+/** On wide screens, room for a logged-set notice and the reps-in-reserve card (Skip included) above the floating tab bar. */
+const PROMPT_ROOM = 250;
+const WIDE = 720;
+
 /** Size the stage to the video's aspect ratio within the viewport, so the overlay lines up with the video. */
 function fitStage(): void {
   const { videoWidth: w, videoHeight: h } = video;
   if (!w || !h) return;
   canvas.width = w;
   canvas.height = h;
-  const maxWidth = Math.min(document.documentElement.clientWidth - 32, 960);
-  const maxHeight = window.innerHeight * 0.62;
+  const maxWidth = Math.min(document.documentElement.clientWidth - 2 * PAGE_PAD, 960);
+  // Leave room for the header, the status line, the set card and the tab bar, so they show without scrolling.
+  const navRoom = window.innerHeight - tabBar.getBoundingClientRect().top;
+  const under = Math.max(setCard.offsetHeight, document.documentElement.clientWidth >= WIDE ? PROMPT_ROOM : 0);
+  const reserve = appHeader.offsetHeight + STATUS_LINE + under + navRoom + STAGE_GAPS;
+  const maxHeight = Math.max(window.innerHeight - reserve, window.innerHeight * 0.4);
   const scale = Math.min(maxWidth / w, maxHeight / h);
   stage.style.width = `${Math.round(w * scale)}px`;
   stage.style.height = `${Math.round(h * scale)}px`;
@@ -964,19 +981,27 @@ endSetButton.addEventListener("click", () => {
   endSets();
   renderHud();
 });
-/** Plan and History are two tabs: one open at a time, and tapping the open one closes it. */
+/**
+ * Train, Plan and History are three tabs. Plan and History open as views over Train, which is
+ * never hidden: its video drives the frame loop, which may stop for a video that isn't rendered.
+ */
 function showTab(open: HTMLElement | null): void {
-  for (const [toggle, panel] of [
+  for (const [tab, view] of [
+    [trainTab, null],
     [planToggle, planPanel],
     [historyToggle, historyPanel],
   ] as const) {
-    panel.hidden = panel !== open;
-    toggle.setAttribute("aria-expanded", String(panel === open));
+    if (view) view.hidden = view !== open;
+    if (view === open) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
   }
+  trainView.inert = open !== null;
+  if (open) open.scrollTop = 0;
   renderPlan();
   renderHistory();
 }
-planToggle.addEventListener("click", () => showTab(planPanel.hidden ? planPanel : null));
+trainTab.addEventListener("click", () => showTab(null));
+planToggle.addEventListener("click", () => showTab(planPanel));
 thresholdInput.addEventListener("input", () => {
   thresholdValue.textContent = `${thresholdInput.value}%`;
 });
@@ -990,7 +1015,7 @@ priorSessionsInput.addEventListener("change", () => {
   savePlanSettings(planSettings);
   updatePlans();
 });
-historyToggle.addEventListener("click", () => showTab(historyPanel.hidden ? historyPanel : null));
+historyToggle.addEventListener("click", () => showTab(historyPanel));
 exportHistoryButton.addEventListener("click", () => {
   downloadJson({ ...exportHistory(Object.keys(EXERCISES)), plannedSessions: exportPlannedSessions(Object.keys(EXERCISES)) }, `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
 });

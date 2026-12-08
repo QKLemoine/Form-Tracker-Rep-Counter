@@ -3,17 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#111418" />
+    <meta name="theme-color" content="#F4F2EE" />
     <title>Form Trainer</title>
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <header class="app-header"><h1>Form Trainer</h1></header>
-    <main>
-      <div class="group session">
+    <main id="train" class="train">
       <section id="setup-card" class="card setup-card" aria-labelledby="setup-title">
-        <h2 id="setup-title" class="card-title">Set up the camera</h2>
+        <h2 id="setup-title" class="hero-title">Set up the camera</h2>
         <ol id="setup-steps" class="setup-steps">
           <li>Prop the phone 2–3 m away at the height of the joint you're training (chest height for a curl), in portrait.</li>
           <li>Stand side-on to the phone, not facing it: speed is only measured within about 30° of side-on.</li>
@@ -26,58 +25,77 @@
         <video id="video" playsinline muted></video>
         <canvas id="overlay"></canvas>
         <div class="hud">
-          <div class="panels">
-            <div class="panel" data-side="left">
-              <div class="panel-name">Left</div>
+          <div class="panel" data-side="left">
+            <div class="panel-name">Left</div>
+            <div class="ring">
+              <svg viewBox="0 0 100 100" aria-hidden="true">
+                <circle class="ring-track" cx="50" cy="50" r="44" />
+                <circle id="bar-left" class="ring-arc" cx="50" cy="50" r="44" pathLength="100" />
+              </svg>
               <div class="reps"><span id="reps-left">0</span><span class="sr-only"> reps</span></div>
-              <div class="velocity"><span id="velocity-left">–</span><span id="loss-left" class="loss"></span></div>
-              <div class="match">form <span id="match-left">–</span></div>
-              <div class="side-note" id="note-left"></div>
             </div>
-            <div class="panel" data-side="right">
-              <div class="panel-name">Right</div>
+            <div class="velocity"><span id="velocity-left">–</span><span id="loss-left" class="loss"></span></div>
+            <div class="match">form <span id="match-left">–</span></div>
+            <div class="side-note" id="note-left"></div>
+          </div>
+          <div class="panel" data-side="right">
+            <div class="panel-name">Right</div>
+            <div class="ring">
+              <svg viewBox="0 0 100 100" aria-hidden="true">
+                <circle class="ring-track" cx="50" cy="50" r="44" />
+                <circle id="bar-right" class="ring-arc" cx="50" cy="50" r="44" pathLength="100" />
+              </svg>
               <div class="reps"><span id="reps-right">0</span><span class="sr-only"> reps</span></div>
-              <div class="velocity"><span id="velocity-right">–</span><span id="loss-right" class="loss"></span></div>
-              <div class="match">form <span id="match-right">–</span></div>
-              <div class="side-note" id="note-right"></div>
             </div>
-          </div>
-          <div class="bars">
-            <div class="bar" data-side="left"><span class="bar-name">L</span><div class="bar-track"><div id="bar-left" class="bar-fill"></div></div></div>
-            <div class="bar" data-side="right"><span class="bar-name">R</span><div class="bar-track"><div id="bar-right" class="bar-fill"></div></div></div>
+            <div class="velocity"><span id="velocity-right">–</span><span id="loss-right" class="loss"></span></div>
+            <div class="match">form <span id="match-right">–</span></div>
+            <div class="side-note" id="note-right"></div>
           </div>
         </div>
       </div>
-      <p id="status" class="status" role="status"></p>
-      <p id="notice" class="notice info" role="status" hidden></p>
-      <div id="rir-prompts" class="rir-prompts" aria-live="polite"></div>
-      <div class="set-row">
-        <select id="exercise" aria-label="Exercise"></select>
-        <label class="weight">
-          <span>Weight</span>
-          <input id="weight" type="number" inputmode="decimal" min="0" step="0.5" placeholder="–" />
-          <select id="weight-unit" aria-label="Weight unit">
-            <option value="kg">kg</option>
-            <option value="lb">lb</option>
-          </select>
-        </label>
-        <button id="end-set" type="button" disabled>End set</button>
+      <div class="column">
+        <p id="status" class="status" role="status"></p>
+        <p id="notice" class="notice info" role="status" hidden></p>
+        <div id="rir-prompts" class="rir-prompts" aria-live="polite"></div>
+        <section id="set-card" class="card set-card" aria-labelledby="set-title">
+          <h2 id="set-title" class="card-title">This set</h2>
+          <select id="exercise" aria-label="Exercise"></select>
+          <label class="weight">
+            <span>Weight</span>
+            <input id="weight" type="number" inputmode="decimal" min="0" step="0.5" placeholder="–" />
+            <select id="weight-unit" aria-label="Weight unit">
+              <option value="kg">kg</option>
+              <option value="lb">lb</option>
+            </select>
+          </label>
+          <button id="end-set" type="button" class="primary" disabled>End set</button>
+        </section>
+        <details id="setup-guide" class="card setup-guide" hidden>
+          <summary>Camera setup &amp; tools</summary>
+          <div class="tools-row">
+            <button id="calibrate" type="button" class="tool" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" /><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4" /></svg>
+              <span class="tool-label">Calibrate</span>
+            </button>
+            <button id="record" type="button" class="tool" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4" class="filled" /></svg>
+              <span class="tool-label">Record golden rep</span>
+            </button>
+            <button id="flip" type="button" class="tool" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 10a8 8 0 0 1 14-3.5L20 8M20 3.5V8h-4.5M19.5 14a8 8 0 0 1-14 3.5L4 16M4 20.5V16h4.5" /></svg>
+              <span class="tool-label">Flip camera</span>
+            </button>
+          </div>
+        </details>
       </div>
-      <details id="setup-guide" class="setup-guide" hidden>
-        <summary>Camera setup &amp; tools</summary>
-        <div class="tools-row">
-          <button id="calibrate" type="button" disabled>Calibrate</button>
-          <button id="record" type="button" disabled>Record golden rep</button>
-          <button id="flip" type="button" disabled>Flip camera</button>
-        </div>
-      </details>
-      </div>
-      <div class="group between">
-      <div class="tabs" role="group" aria-label="Between sessions">
-        <button id="plan-toggle" type="button" aria-expanded="false" aria-controls="plan">Plan</button>
-        <button id="history-toggle" type="button" aria-expanded="false" aria-controls="history">History</button>
-      </div>
-      <section id="plan" class="plan" hidden>
+    </main>
+
+    <section id="plan" class="view plan" aria-labelledby="plan-title" hidden>
+      <div class="view-body">
+        <header class="page-head">
+          <h1 id="plan-title" class="page-title">Plan</h1>
+          <p class="page-subtitle">Next sessions</p>
+        </header>
         <div id="plan-sides" class="plan-sides"></div>
         <div class="card plan-settings">
           <h2 class="card-title">Plan settings</h2>
@@ -104,8 +122,15 @@
             growth. These are suggestions: volume rises by at most 20% a week, and how you feel overrides the plan.
           </p>
         </div>
-      </section>
-      <section id="history" class="history" hidden>
+      </div>
+    </section>
+
+    <section id="history" class="view history" aria-labelledby="history-title" hidden>
+      <div class="view-body">
+        <header class="page-head">
+          <h1 id="history-title" class="page-title">History</h1>
+        </header>
+        <div id="history-summary" class="card stat-card" hidden></div>
         <ol id="history-list" class="history-list"></ol>
         <div class="button-row">
           <button id="export-history" type="button">Export history</button>
@@ -113,20 +138,40 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden />
         </div>
         <p class="caption">Every finished set of 2 or more reps is logged on this device: weight, and each rep's speed. Film side-on: reps more than about 30° from side-on are counted but not timed.</p>
-      </section>
-      </div>
-      <footer class="page-foot">
-        <button id="debug-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="debug">Debug</button>
-      </footer>
-      <section id="debug" class="card debug" hidden>
-        <pre id="debug-text">Start the camera to see tracking values.</pre>
-        <div class="button-row">
-          <button id="record-landmarks" type="button" disabled>Record landmarks</button>
-          <button id="reset-calibration" type="button" disabled>Reset calibration</button>
+        <div class="page-foot">
+          <button id="debug-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="debug">Debug</button>
         </div>
-        <p class="caption">Record landmarks saves joint coordinates (no video) to a file on this device, for diagnosing tracking problems.</p>
-      </section>
-    </main>
+        <section id="debug" class="card debug" hidden>
+          <pre id="debug-text">Start the camera to see tracking values.</pre>
+          <div class="button-row">
+            <button id="record-landmarks" type="button" disabled>Record landmarks</button>
+            <button id="reset-calibration" type="button" disabled>Reset calibration</button>
+          </div>
+          <p class="caption">Record landmarks saves joint coordinates (no video) to a file on this device, for diagnosing tracking problems.</p>
+        </section>
+      </div>
+    </section>
+
+    <nav class="tabbar" aria-label="Views">
+      <button id="train-tab" type="button" class="tab" aria-controls="train" aria-current="page">
+        <span class="tab-pill">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11" /></svg>
+        </span>
+        <span class="tab-label">Train</span>
+      </button>
+      <button id="plan-toggle" type="button" class="tab" aria-controls="plan">
+        <span class="tab-pill">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3" /><path d="M3.5 10h17M8 3v4M16 3v4" /></svg>
+        </span>
+        <span class="tab-label">Plan</span>
+      </button>
+      <button id="history-toggle" type="button" class="tab" aria-controls="history">
+        <span class="tab-pill">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7" /><path d="M3.5 3.5v4h4" /><path d="M12 8v4.2l2.8 1.8" /></svg>
+        </span>
+        <span class="tab-label">History</span>
+      </button>
+    </nav>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
