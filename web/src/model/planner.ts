@@ -32,11 +32,13 @@
  *
  * Dose: the planner needs the doses a prescription will produce before it happens.
  * `prescriptionDose` uses `setDoses` from sets.ts on an idealised set whose speed falls linearly
- * from 0 to the cutoff over `repsAtCutoff(cutoff)` reps, times the same scale the app applies
- * to logged sets (DOSE_SCALE), so planned and logged doses are measured alike. The stimulus is
- * for strength and is near-flat past about 20% velocity loss, while fatigue keeps growing faster
- * (see setDoses), so a cutoff past 20% buys fatigue rather than stimulus and more, shorter sets
- * are the cheaper way to add stimulus. The
+ * from 0 to `lossAtCutoff(cutoff)` over `repsAtCutoff(cutoff)` reps, times the same scale the app
+ * applies to logged sets (DOSE_SCALE), so planned and logged doses are measured alike. Both
+ * default to assumptions (the set ends at the cutoff, after `defaultRepsAtCutoff` reps); once the
+ * log has enough sets, repsFit.ts fits them to the user, overshoot of the stop cue included. The
+ * stimulus is for strength and is near-flat past about 20% velocity loss, while fatigue keeps
+ * growing faster (see setDoses), so a cutoff past 20% buys fatigue rather than stimulus and more,
+ * shorter sets are the cheaper way to add stimulus. The
  * weekly volume cap counts the fatigue dose: it is the brake on doing too much too soon.
  */
 
@@ -54,15 +56,23 @@ export interface Prescription {
   cutoff: number;
 }
 
-/** Reps a set lasts before reaching a velocity-loss cutoff. An assumption, to be replaced by the user's own history when there is enough (see trainingModel.ts). */
+/** Reps a set lasts before reaching a velocity-loss cutoff. An assumption, replaced by the user's own when their log has enough sets (repsFit.ts). */
 export const defaultRepsAtCutoff = (cutoff: number): number => Math.max(3, Math.round(4 + 20 * cutoff));
 
-/** The model doses of one session done as prescribed. */
-export function prescriptionDose(p: Prescription, repsAtCutoff: (cutoff: number) => number = defaultRepsAtCutoff): TrainingDose {
+/**
+ * The model doses of one session done as prescribed. `lossAtCutoff` is the velocity loss a set
+ * stopped at that cutoff really ends at (the stop cue needs reps past it); by default the cutoff.
+ */
+export function prescriptionDose(
+  p: Prescription,
+  repsAtCutoff: (cutoff: number) => number = defaultRepsAtCutoff,
+  lossAtCutoff: (cutoff: number) => number = (cutoff) => cutoff,
+): TrainingDose {
   if (p.sets <= 0) return { stimulus: 0, fatigue: 0 };
   const n = repsAtCutoff(p.cutoff);
-  // Speed falls linearly from the first rep to the cutoff at the last.
-  const reps = Array.from({ length: n }, (_, i) => ({ velocity: 1 - (p.cutoff * i) / Math.max(1, n - 1) }));
+  const loss = lossAtCutoff(p.cutoff);
+  // Speed falls linearly from the first rep to the set's final loss at the last.
+  const reps = Array.from({ length: n }, (_, i) => ({ velocity: 1 - (loss * i) / Math.max(1, n - 1) }));
   const set = setDoses({ reps, load: null }, null);
   return { stimulus: p.sets * set.stimulus * DOSE_SCALE, fatigue: p.sets * set.fatigue * DOSE_SCALE };
 }
@@ -96,7 +106,13 @@ export interface PlannerConfig {
   /** Starting volume for a user with no recent training: the first week's dose may not exceed this many default sessions. */
   coldStartWeeklySessions: number;
   repsAtCutoff: (cutoff: number) => number;
+  /** Velocity loss a set stopped at a cutoff ends at; the cutoff itself if absent. */
+  lossAtCutoff?: (cutoff: number) => number;
 }
+
+/** The model doses of one session done as prescribed, as the config predicts them. */
+export const plannedDose = (p: Prescription, config: Pick<PlannerConfig, "repsAtCutoff" | "lossAtCutoff">): TrainingDose =>
+  prescriptionDose(p, config.repsAtCutoff, config.lossAtCutoff);
 
 export const DEFAULT_PLANNER_CONFIG: PlannerConfig = {
   horizonDays: 14,
@@ -225,7 +241,7 @@ function rollout(model: FitnessFatigueModel, candidate: Candidate, config: Plann
   let adaptation = 0;
   for (let day = 0; day < candidate.days.length; day++) {
     const p = candidate.days[day];
-    const dose = p ? prescriptionDose(p, config.repsAtCutoff) : { stimulus: 0, fatigue: 0 };
+    const dose = p ? plannedDose(p, config) : { stimulus: 0, fatigue: 0 };
     const week = Math.floor(day / 7);
     weekDoses[week] = (weekDoses[week] ?? 0) + dose.fatigue;
     sim.stepDay(dose);
@@ -295,7 +311,7 @@ export function breachRisk(model: FitnessFatigueModel, candidate: Candidate, con
   if (!L) return NaN;
   const decay = Math.exp(-1 / mc.tauD);
   const q = mc.processNoise;
-  const doses = candidate.days.map((p) => (p ? prescriptionDose(p, config.repsAtCutoff).fatigue : 0));
+  const doses = candidate.days.map((p) => (p ? plannedDose(p, config).fatigue : 0));
   const rng = new Rng(1);
   let breaches = 0;
   for (let s = 0; s < samples; s++) {
@@ -348,7 +364,7 @@ export interface Plan {
 
 /** The weekly dose a schedule may start at. */
 function weeklyDoseLimit(input: PlanInput, config: PlannerConfig): number {
-  const coldStart = config.coldStartWeeklySessions * prescriptionDose(LEARNING_PRESCRIPTION, config.repsAtCutoff).fatigue;
+  const coldStart = config.coldStartWeeklySessions * plannedDose(LEARNING_PRESCRIPTION, config).fatigue;
   return Math.max(coldStart, input.recentWeeklyDose * config.maxWeeklyIncrease);
 }
 

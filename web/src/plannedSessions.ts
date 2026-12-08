@@ -36,10 +36,10 @@ export interface PlannedSession {
  * first set: its prediction for today has not seen today's reading. `recordedAt` is set when the
  * session starts.
  */
-export function plannedSession(today: TodaySession, side: Side, model: SideModel, repsAtCutoff?: (cutoff: number) => number): PlannedSession {
+export function plannedSession(today: TodaySession, side: Side, model: SideModel, repsAtCutoff?: (cutoff: number) => number, lossAtCutoff?: (cutoff: number) => number): PlannedSession {
   const prescription = { sets: today.sets, cutoff: today.cutoff };
   const { mean, sd } = model.model.readiness();
-  return { day: today.day, side, recordedAt: 0, prescription, plannedDose: prescriptionDose(prescription, repsAtCutoff), predictedReadiness: { mean, sd } };
+  return { day: today.day, side, recordedAt: 0, prescription, plannedDose: prescriptionDose(prescription, repsAtCutoff, lossAtCutoff), predictedReadiness: { mean, sd } };
 }
 
 const plannedKey = (exerciseName: string) => `form-trainer:planned:v1:${exerciseName}`;

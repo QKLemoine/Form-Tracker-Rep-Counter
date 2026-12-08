@@ -9,8 +9,9 @@ import { PoseDetector, type ModelVariant, type Pose } from "./pose";
 import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
-import { KG_PER_LB, addSets, dayKey, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { KG_PER_LB, addSets, dayKey, exportHistory, importHistory, loadHistory, loadLoadPreference, recordRir, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { doseHooks } from "./model/repsFit";
 import {
   buildSideModel,
   loadPlanSettings,
@@ -37,7 +38,7 @@ import {
   type Adherence,
   type PlannedSession,
 } from "./plannedSessions";
-import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
+import { DEFAULT_SET_CONFIG, RIR_CHOICES, RIR_MAX, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
 import { MotionTracker, trackingConfigFor, type SideSnapshot } from "./tracking";
 import { FrameClock } from "./frameClock";
@@ -86,6 +87,7 @@ const resetCalibrationButton = $<HTMLButtonElement>("#reset-calibration");
 const weightInput = $<HTMLInputElement>("#weight");
 const weightUnitSelect = $<HTMLSelectElement>("#weight-unit");
 const endSetButton = $<HTMLButtonElement>("#end-set");
+const rirPrompts = $<HTMLDivElement>("#rir-prompts");
 const historyToggle = $<HTMLButtonElement>("#history-toggle");
 const historyPanel = $<HTMLElement>("#history");
 const historyList = $<HTMLOListElement>("#history-list");
@@ -168,6 +170,8 @@ interface SidePlan {
   model: SideModel;
   plan: Plan;
   frontier: FrontierPoint[];
+  /** What the side was planned with: its doses fitted from its own sets once there are enough (repsFit.ts). */
+  config: PlannerConfig;
   /** Today's session as planned before its first set, kept all day; null if today is off-plan. */
   today: TodaySession | null;
   /** This side's sets logged today. */
@@ -359,8 +363,43 @@ function logSet(set: SetRecord | null): void {
   if (planned?.day === dayKey(set.startedAt)) addPlannedSessions(exercise.name, [{ ...planned, recordedAt: set.startedAt }]);
   const added = addSets(exercise.name, [set]);
   showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  if (added !== null) askRir(set);
   renderHistory();
   schedulePlans();
+}
+
+/**
+ * After a logged set, one tap for the reps the user had left in reserve (audit A-16), stored with
+ * the set. Skippable, and replaced by the side's next set if left unanswered.
+ */
+function askRir(set: SetRecord): void {
+  const exerciseName = exercise.name;
+  rirPrompts.querySelector(`[data-rir-side="${set.side}"]`)?.remove();
+  const row = document.createElement("div");
+  row.className = "rir-prompt";
+  row.dataset.rirSide = set.side;
+  const label = document.createElement("span");
+  label.textContent = `${capitalized(set.side)} set: reps left in reserve?`;
+  row.append(label);
+  for (const rir of RIR_CHOICES) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = rir === RIR_MAX ? `${rir}+` : String(rir);
+    button.addEventListener("click", () => {
+      row.remove();
+      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.");
+      renderHistory();
+      schedulePlans();
+    });
+    row.append(button);
+  }
+  const skip = document.createElement("button");
+  skip.type = "button";
+  skip.className = "quiet";
+  skip.textContent = "Skip";
+  skip.addEventListener("click", () => row.remove());
+  row.append(skip);
+  rirPrompts.append(row);
 }
 
 let plansScheduled = false;
@@ -401,11 +440,12 @@ function updatePlans(): void {
     return;
   }
   const sets = loadHistory(exercise.name);
-  const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
   const now = new Date();
   const records = loadPlannedSessions(exercise.name);
   sidePlans = [];
   for (const side of SIDES) {
+    const { repsAtCutoff, lossAtCutoff } = doseHooks(sets, side);
+    const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays, repsAtCutoff, lossAtCutoff };
     const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
     if (model.sessions > 0) {
       const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
@@ -414,8 +454,8 @@ function updatePlans(): void {
       const today = todaysSession(loadTodaySession(exercise.name, side), model, sidePlan, setsToday, now);
       // Until the first set is in, today's session follows the plan (and any change of settings).
       if (setsToday === 0) saveTodaySession(exercise.name, side, today);
-      const planned = today && setsToday === 0 ? plannedSession(today, side, model, config.repsAtCutoff) : null;
-      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, today, setsToday, planned, adherence: latestAdherence(records, sets, side) });
+      const planned = today && setsToday === 0 ? plannedSession(today, side, model, config.repsAtCutoff, config.lossAtCutoff) : null;
+      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, config, today, setsToday, planned, adherence: latestAdherence(records, sets, side) });
       setTrackers[side].cutoff = sessionCutoff(today, setsToday, DEFAULT_SET_CONFIG.defaultCutoff);
     } else {
       setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
@@ -436,7 +476,7 @@ const describeDate = (date: Date) =>
  */
 function sessionCost(entry: SidePlan): string {
   const { kD } = entry.model.model.parameters();
-  const dose = prescriptionDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION).fatigue;
+  const dose = plannedDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION, entry.config).fatigue;
   const mean = kD.mean * dose;
   const half = 1.96 * kD.sd * dose;
   return mean - half > 0 ? `a session like this slows you by about ${Math.round(mean)} ± ${Math.round(half)}°/s at first` : "how much a session tires you is not clear yet";
@@ -757,7 +797,8 @@ function renderHistory(): void {
       side.dataset.side = set.side;
       side.textContent = capitalized(set.side);
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}`);
+      const reserve = set.rir === undefined ? "" : ` · ${set.rir}${set.rir === RIR_MAX ? "+" : ""} in reserve`;
+      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}${reserve}`);
       item.append(line);
     }
     historyList.append(item);
