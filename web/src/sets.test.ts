@@ -133,6 +133,16 @@ describe("SetTracker", () => {
     expect(noisy).toBeGreaterThan(quiet * 3);
   });
 
+  it("keeps the cutoff its stop cue was set to, only while a cue could show", () => {
+    const tracker = new SetTracker("left");
+    tracker.addRep(rep(100), 0, null);
+    expect(tracker.set).not.toHaveProperty("cutoff");
+    tracker.calibrated = true;
+    tracker.cutoff = 0.3;
+    tracker.addRep(rep(95), 3000, null);
+    expect(tracker.end()!.cutoff).toBe(0.3);
+  });
+
   it("uses the cutoff it is given", () => {
     const tracker = new SetTracker("left");
     tracker.calibrated = true;
@@ -184,23 +194,49 @@ describe("SetTracker", () => {
 });
 
 describe("setDoses", () => {
-  it("weights stimulus up to 20% velocity loss and fatigue up to 40%", () => {
+  it("gives each rep 0.85 stimulus up to 20% velocity loss, decaying past it, and a fatigue that grows with the square of the loss", () => {
     // The fitted line loses 1% a rep: losses 0, 1% and 2%.
     const easy = setDoses({ reps: [100, 100, 98].map(record), load: 10 }, 10);
-    expect(easy.stimulus).toBeCloseTo(1.5 + 0.5 * (0.03 / 0.2));
-    expect(easy.fatigue).toBeCloseTo(1.2 + 1.2 * (0.03 / 0.4));
+    expect(easy.stimulus).toBeCloseTo(3 * 0.85);
+    expect(easy.fatigue).toBeCloseTo(3 * 0.6 + 1.2 * ((0.01 / 0.4) ** 2 + (0.02 / 0.4) ** 2));
     // Losses 0, 22.5% and 45%.
     const slow = setDoses({ reps: [100, 100, 55].map(record), load: 10 }, 10);
-    expect(slow.stimulus).toBeCloseTo(2.5);
-    expect(slow.fatigue).toBeCloseTo(0.4 + (0.4 + 1.2 * (0.225 / 0.4)) + 1.6);
+    expect(slow.stimulus).toBeCloseTo(0.85 * (1 + Math.exp(-0.025 / 0.1) + Math.exp(-0.25 / 0.1)));
+    expect(slow.fatigue).toBeCloseTo(3 * 0.6 + 1.2 * ((0.225 / 0.4) ** 2 + (0.45 / 0.4) ** 2));
   });
 
-  it("counts a failed rep at full loss", () => {
+  it("counts a failed rep at full loss: almost no stimulus, a large fatigue cost", () => {
     const reps = [100, 98, 96].map(record);
     const done = setDoses({ reps, load: 10 }, 10);
     const failed = setDoses({ reps, load: 10, failed: true }, 10);
-    expect(failed.stimulus - done.stimulus).toBeCloseTo(1);
-    expect(failed.fatigue - done.fatigue).toBeCloseTo(1.6);
+    expect(failed.stimulus - done.stimulus).toBeLessThan(0.01);
+    expect(failed.fatigue - done.fatigue).toBeCloseTo(0.6 + 1.2 * (1 / 0.4) ** 2);
+  });
+
+  // A set whose speed falls evenly from the first rep to `loss` at the last, as the planner assumes.
+  const evenSet = (loss: number, n: number) => ({ reps: Array.from({ length: n }, (_, i) => record(100 * (1 - (loss * i) / (n - 1)))), load: null });
+
+  it("gives a set stopped at 40% velocity loss about the stimulus of one stopped at 20%, but far more fatigue", () => {
+    // Pareja-Blanco et al. 2017: VL40 sets were about 40-70% more reps than VL20 for the same strength gain.
+    const vl20 = setDoses(evenSet(0.2, 8), null);
+    const vl40 = setDoses(evenSet(0.4, 12), null);
+    expect(vl40.stimulus / vl20.stimulus).toBeGreaterThan(0.95);
+    expect(vl40.stimulus / vl20.stimulus).toBeLessThan(1.1);
+    expect(vl40.fatigue / vl20.fatigue).toBeGreaterThan(1.8);
+  });
+
+  it("makes stimulus concave in reps and fatigue convex", () => {
+    // The same set, one rep longer each time, losing 4% a rep.
+    const doses = [2, 4, 6, 8, 10, 12, 14].map((n) => setDoses(evenSet(0.04 * (n - 1), n), null));
+    const steps = (values: number[]) => values.slice(1).map((v, i) => v - values[i]);
+    const stimulusSteps = steps(doses.map((d) => d.stimulus));
+    const fatigueSteps = steps(doses.map((d) => d.fatigue));
+    for (let i = 1; i < stimulusSteps.length; i++) {
+      expect(stimulusSteps[i]).toBeLessThanOrEqual(stimulusSteps[i - 1] + 1e-9);
+      expect(fatigueSteps[i]).toBeGreaterThan(fatigueSteps[i - 1]);
+    }
+    // Past 20% loss the stimulus has nearly levelled off.
+    expect(stimulusSteps.at(-1)!).toBeLessThan(0.1 * stimulusSteps[0]);
   });
 
   it("makes long sets cost more fatigue per unit of stimulus", () => {
@@ -210,7 +246,7 @@ describe("setDoses", () => {
     };
     const short = ratio([100, 100, 97, 94, 91, 90]);
     const long = ratio([100, 100, 97, 94, 91, 88, 84, 80, 75, 70, 65, 60]);
-    expect(long).toBeGreaterThan(short * 1.2);
+    expect(long).toBeGreaterThan(short * 2);
   });
 
   it("scales both doses with load", () => {
