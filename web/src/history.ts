@@ -5,7 +5,8 @@
 //
 // The log is in format v2: each rep also keeps how well it was measured (sets.ts RepQuality), and
 // each set its velocity spread and whether it ended in a failed rep, and optionally the reps the
-// user said they had left in reserve (tapped after the set; recordRir). A v1 log is moved to v2 the
+// user said they had left in reserve (tapped after the set; recordRir) and the cutoff its stop
+// cue was set to. A v1 log is moved to v2 the
 // first time it is read or written (migrations.ts), and v1 export files still import.
 
 import { historyV1ToV2, migrateHistoryV1 } from "./migrations";
@@ -55,13 +56,14 @@ function parseRep(data: unknown): RepRecord | null {
  */
 export function parseSet(data: unknown): SetRecord | null {
   if (typeof data !== "object" || data === null) return null;
-  const { side, startedAt, endedAt, load: weight, reps, velocityLoss, failed, velocitySigma: sigma, rir } = data as Record<string, unknown>;
+  const { side, startedAt, endedAt, load: weight, reps, velocityLoss, failed, velocitySigma: sigma, rir, cutoff } = data as Record<string, unknown>;
   if (side !== "left" && side !== "right") return null;
   if (![startedAt, endedAt, velocityLoss].every(isFiniteNumber)) return null;
   if (weight !== null && !(isFiniteNumber(weight) && weight > 0)) return null;
   if (failed !== undefined && typeof failed !== "boolean") return null;
   if (sigma !== undefined && sigma !== null && !(isFiniteNumber(sigma) && sigma >= 0)) return null;
   if (rir !== undefined && !isRir(rir)) return null;
+  if (cutoff !== undefined && !(isFiniteNumber(cutoff) && cutoff > 0 && cutoff <= 1)) return null;
   if (!Array.isArray(reps) || reps.length === 0) return null;
   const parsed = reps.map(parseRep);
   if (parsed.some((rep) => rep === null)) return null;
@@ -76,6 +78,7 @@ export function parseSet(data: unknown): SetRecord | null {
     failed: failed === true,
     velocitySigma: sigma === undefined ? velocitySigma(repRecords) : (sigma as number | null),
     ...(rir === undefined ? {} : { rir: rir as number }),
+    ...(cutoff === undefined ? {} : { cutoff: cutoff as number }),
   };
 }
 

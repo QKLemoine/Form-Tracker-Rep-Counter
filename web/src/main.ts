@@ -10,7 +10,8 @@ import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, recordRir, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { doseHooks } from "./model/repsFit";
 import {
   buildSideModel,
   loadPlanSettings,
@@ -158,6 +159,8 @@ interface SidePlan {
   model: SideModel;
   plan: Plan;
   frontier: FrontierPoint[];
+  /** What the side was planned with: its doses fitted from its own sets once there are enough (repsFit.ts). */
+  config: PlannerConfig;
   /** Today's session as planned before its first set, kept all day; null if today is off-plan. */
   today: TodaySession | null;
   /** This side's sets logged today. */
@@ -419,10 +422,11 @@ function updatePlans(): void {
     return;
   }
   const sets = loadHistory(exercise.name);
-  const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
   const now = new Date();
   sidePlans = [];
   for (const side of SIDES) {
+    const { repsAtCutoff, lossAtCutoff } = doseHooks(sets, side);
+    const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays, repsAtCutoff, lossAtCutoff };
     const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
     if (model.sessions > 0) {
       const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
@@ -431,7 +435,7 @@ function updatePlans(): void {
       const today = todaysSession(loadTodaySession(exercise.name, side), model, sidePlan, setsToday, now);
       // Until the first set is in, today's session follows the plan (and any change of settings).
       if (setsToday === 0) saveTodaySession(exercise.name, side, today);
-      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, today, setsToday });
+      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, config, today, setsToday });
       setTrackers[side].cutoff = sessionCutoff(today, setsToday, DEFAULT_SET_CONFIG.defaultCutoff);
     } else {
       setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
@@ -452,7 +456,7 @@ const describeDate = (date: Date) =>
  */
 function sessionCost(entry: SidePlan): string {
   const { kD } = entry.model.model.parameters();
-  const dose = prescriptionDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION).fatigue;
+  const dose = plannedDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION, entry.config).fatigue;
   const mean = kD.mean * dose;
   const half = 1.96 * kD.sd * dose;
   return mean - half > 0 ? `a session like this slows you by about ${Math.round(mean)} ± ${Math.round(half)}°/s at first` : "how much a session tires you is not clear yet";

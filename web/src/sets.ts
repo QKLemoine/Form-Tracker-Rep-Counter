@@ -70,6 +70,12 @@ export interface SetRecord {
    * 0-3, or 4 for "4 or more". Absent if they skipped it, and on sets logged before it was asked.
    */
   rir?: number;
+  /**
+   * Velocity loss, 0-1, the stop cue was set to during the set; absent if no cue could show (the
+   * side was not calibrated) and on sets logged before it was kept. What the user's reps-to-cutoff
+   * is fitted from (model/repsFit.ts).
+   */
+  cutoff?: number;
 }
 
 /** The answers to "reps left in reserve?" after a set: 0-3, and 4 meaning 4 or more. */
@@ -219,6 +225,8 @@ export class SetTracker {
     const quality: RepQuality = { observedFrames, interpolatedFrames, meanConfidence, fps, droppedFrames, ...context };
     this.current.reps.push({ t, velocity: meanConcentricVelocity, concentricMs, romDegrees, quality });
     this.current.endedAt = t;
+    if (this.calibrated) this.current.cutoff = this.cutoff;
+    else delete this.current.cutoff;
     this.current.velocitySigma = velocitySigma(this.current.reps);
     const losses = velocityLosses(this.current.reps);
     this.current.velocityLoss = losses.at(-1)!;

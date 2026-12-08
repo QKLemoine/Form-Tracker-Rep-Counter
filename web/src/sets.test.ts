@@ -133,6 +133,16 @@ describe("SetTracker", () => {
     expect(noisy).toBeGreaterThan(quiet * 3);
   });
 
+  it("keeps the cutoff its stop cue was set to, only while a cue could show", () => {
+    const tracker = new SetTracker("left");
+    tracker.addRep(rep(100), 0, null);
+    expect(tracker.set).not.toHaveProperty("cutoff");
+    tracker.calibrated = true;
+    tracker.cutoff = 0.3;
+    tracker.addRep(rep(95), 3000, null);
+    expect(tracker.end()!.cutoff).toBe(0.3);
+  });
+
   it("uses the cutoff it is given", () => {
     const tracker = new SetTracker("left");
     tracker.calibrated = true;

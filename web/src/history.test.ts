@@ -57,6 +57,8 @@ describe("parseSets", () => {
     ["zero load", JSON.stringify([{ ...set(1), load: 0 }])],
     ["reps in reserve out of range", JSON.stringify([{ ...set(1), rir: 5 }])],
     ["reps in reserve not a whole number", JSON.stringify([{ ...set(1), rir: 1.5 }])],
+    ["a cutoff over 100%", JSON.stringify([{ ...set(1), cutoff: 1.5 }])],
+    ["a zero cutoff", JSON.stringify([{ ...set(1), cutoff: 0 }])],
     ["one bad set among good ones", JSON.stringify([set(1), { ...set(2), startedAt: null }])],
   ])("rejects %s", (_name, json) => {
     expect(parseSets(json)).toBeNull();
@@ -176,6 +178,10 @@ describe("helpers", () => {
 });
 
 describe("reps in reserve (audit A-16)", () => {
+  it("keeps the stop cue's cutoff with the set", () => {
+    expect(parseSets(JSON.stringify([{ ...set(1), cutoff: 0.25 }]))![0].cutoff).toBe(0.25);
+  });
+
   it("is optional: sets without it, v1 and v2, still load", () => {
     expect(parseSets(JSON.stringify([set(1)]))).toEqual([set(1)]);
     expect(parseSets(JSON.stringify([set(1)]))![0]).not.toHaveProperty("rir");
