@@ -85,9 +85,11 @@ describe("side-on velocity signal", () => {
     expect(observed.length).toBeGreaterThan(30);
     for (const s of observed) expect(s.image!.angles.r_elbow).toBeCloseTo(angle2d.get(s.pose.t)!, 1);
     // Velocity follows the image angle: with image angles stripped, it reads the 3D ones instead and differs.
-    const fromImage = repVelocity(rep, curl, "right", snap.range)!;
-    const from3d = repVelocity(rep.map(({ position, pose }) => ({ position, pose })), curl, "right", snap.range)!;
-    const imageRom = Math.abs(Math.max(...observed.map((s) => s.image!.angles.r_elbow!)) - Math.min(...observed.map((s) => s.image!.angles.r_elbow!)));
+    const fromImage = repVelocity(rep, curl, "right", snap.range, snap.completedRepLeadIn)!;
+    const from3d = repVelocity(rep.map(({ position, pose }) => ({ position, pose })), curl, "right", snap.range, snap.completedRepLeadIn.map(({ position, pose }) => ({ position, pose })))!;
+    // romDegrees spans the lead-in too (velocity.ts re-segments from the rest before the rep).
+    const spanned = [...snap.completedRepLeadIn, ...rep].flatMap((s) => (s.image && s.image.angles.r_elbow !== null ? [s.image.angles.r_elbow] : []));
+    const imageRom = Math.max(...spanned) - Math.min(...spanned);
     expect(fromImage.romDegrees).toBeLessThanOrEqual(imageRom + 1);
     expect(fromImage.meanConcentricVelocity).not.toBeCloseTo(from3d.meanConcentricVelocity, 0);
   });

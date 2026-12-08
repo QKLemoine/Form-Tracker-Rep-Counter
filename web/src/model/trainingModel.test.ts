@@ -162,6 +162,10 @@ const repAt = (velocity: number): RepVelocity => ({
   meanConcentricVelocity: velocity,
   peakConcentricVelocity: velocity * 1.3,
   distalSpeed: null,
+  observedFrames: 30,
+  interpolatedFrames: 0,
+  fps: 30,
+  droppedFrames: 0,
 });
 
 describe("today's session", () => {
@@ -173,6 +177,7 @@ describe("today's session", () => {
     let stored: TodaySession | null = null;
     const log = [...past];
     const tracker = new SetTracker("right");
+    tracker.calibrated = true;
     for (let k = 0; k < 7; k++) {
       const now = day(18, 9 + k);
       const model = buildSideModel(log, "right", now);

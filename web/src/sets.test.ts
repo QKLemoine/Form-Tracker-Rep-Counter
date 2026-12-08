@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SetTracker, baselineVelocity, setDoses, velocityLosses, type RepRecord } from "./sets";
+import { SetTracker, baselineVelocity, setDoses, velocityFit, velocityLosses, type RepRecord } from "./sets";
 import type { RepVelocity } from "./velocity";
 
 const rep = (velocity: number): RepVelocity => ({
@@ -10,36 +10,106 @@ const rep = (velocity: number): RepVelocity => ({
   meanConcentricVelocity: velocity,
   peakConcentricVelocity: velocity * 1.3,
   distalSpeed: null,
+  observedFrames: 30,
+  interpolatedFrames: 0,
+  fps: 30,
+  droppedFrames: 0,
 });
 const record = (velocity: number): RepRecord => ({ t: 0, velocity, concentricMs: 1, romDegrees: 60 });
 
+/** A seeded uniform random number generator, so noisy sets are the same on every run. */
+function random(seed: number): () => number {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 2 ** 32;
+    return seed / 2 ** 32;
+  };
+}
+
 describe("velocity loss", () => {
-  it("compares each rep with the faster of the first two", () => {
-    const reps = [90, 100, 95, 80, 70].map(record);
+  it("reads each rep's loss from a robust line through the set, which one misread rep doesn't move", () => {
+    // Losing 2 degrees per second a rep from 100, with the fourth rep misread far too slow.
+    const reps = [100, 98, 96, 60, 92, 90].map(record);
+    expect(velocityFit(reps)).toEqual({ intercept: 100, slope: -2 });
     expect(baselineVelocity(reps)).toBe(100);
     const losses = velocityLosses(reps);
-    expect(losses[0]).toBeCloseTo(0.1);
-    expect(losses[1]).toBe(0);
-    expect(losses.at(-1)).toBeCloseTo(0.3);
+    expect(losses.map((loss) => Math.round(loss * 100))).toEqual([0, 2, 4, 6, 8, 10]);
   });
 
-  it("never goes negative when a later rep is faster", () => {
+  it("takes a lone rep as its own baseline, and a pair's line through both", () => {
+    expect(baselineVelocity([record(80)])).toBe(80);
+    expect(velocityLosses([record(80)])).toEqual([0]);
+    expect(baselineVelocity([100, 90].map(record))).toBe(100);
+    expect(velocityLosses([100, 90].map(record))[1]).toBeCloseTo(0.1);
+  });
+
+  it("never goes negative when later reps are faster", () => {
     expect(velocityLosses([100, 100, 110].map(record))).toEqual([0, 0, 0]);
+  });
+
+  it("is not biased upward by noise, as the faster of the first two reps was", () => {
+    // Sets of 8 reps losing 2% a rep, true loss 14% at the last, each rep read with 8% noise.
+    const next = random(7);
+    const noise = () => (next() + next() + next() - 1.5) * 2 * 0.08; // about 8% standard deviation
+    let fitted = 0;
+    let maxOfTwo = 0;
+    const sets = 400;
+    for (let n = 0; n < sets; n++) {
+      const v = Array.from({ length: 8 }, (_, i) => 100 * (1 - 0.02 * i) * (1 + noise()));
+      fitted += velocityLosses(v.map(record)).at(-1)!;
+      const best = Math.max(v[0], v[1]);
+      maxOfTwo += Math.max(0, (best - v[7]) / best);
+    }
+    expect(Math.abs(fitted / sets - 0.14)).toBeLessThan(0.015);
+    expect(maxOfTwo / sets - 0.14).toBeGreaterThan(0.03);
   });
 });
 
 describe("SetTracker", () => {
   it("rises through a slowing set and cues a stop only after two reps at the cutoff", () => {
     const tracker = new SetTracker("right");
+    tracker.calibrated = true;
     const updates = [100, 98, 90, 80, 74, 76, 70].map((v, i) => tracker.addRep(rep(v), i * 3000, 12));
-    expect(updates.map((u) => Math.round(u.velocityLoss * 100))).toEqual([0, 2, 10, 20, 26, 24, 30]);
-    // 26% alone isn't enough: one slow rep may be a misread.
-    expect(updates.map((u) => u.stop)).toEqual([false, false, false, false, false, false, false]);
-    expect(tracker.addRep(rep(72), 21000, 12).stop).toBe(true);
+    expect(updates.map((u) => Math.round(u.velocityLoss * 100))).toEqual([0, 2, 10, 21, 28, 30, 33]);
+    // The fitted line has passed 25% at the last rep from the fifth on, but at the one before only from the seventh.
+    expect(updates.map((u) => u.stop)).toEqual([false, false, false, false, false, false, true]);
+  });
+
+  it("does not cue a stop on one slow misread rep", () => {
+    const tracker = new SetTracker("right");
+    tracker.calibrated = true;
+    const updates = [100, 99, 98, 60, 97, 96].map((v, i) => tracker.addRep(rep(v), i * 3000, 12));
+    expect(updates.some((u) => u.stop)).toBe(false);
+    expect(updates.at(-1)!.velocityLoss).toBeLessThan(0.06);
+  });
+
+  it("cues no stop until the side is calibrated", () => {
+    const tracker = new SetTracker("right");
+    const updates = [100, 90, 80, 70, 60].map((v, i) => tracker.addRep(rep(v), i * 3000, 12));
+    expect(updates.at(-1)!.velocityLoss).toBeCloseTo(0.4);
+    expect(updates.some((u) => u.stop)).toBe(false);
+    tracker.calibrated = true;
+    expect(tracker.addRep(rep(50), 15000, 12).stop).toBe(true);
+  });
+
+  it("ends the set at a failed rep, at full velocity loss, once calibrated", () => {
+    const tracker = new SetTracker("right");
+    tracker.addRep(rep(100), 0, 12);
+    tracker.addRep(rep(90), 3000, 12);
+    // Uncalibrated: the top may be beyond the person's real range.
+    expect(tracker.addFailedRep(6000)).toBeNull();
+    expect(tracker.set?.reps).toHaveLength(2);
+    tracker.calibrated = true;
+    const set = tracker.addFailedRep(6000)!;
+    expect(set).toMatchObject({ failed: true, velocityLoss: 1, endedAt: 6000 });
+    expect(set.reps).toHaveLength(2);
+    expect(tracker.set).toBeNull();
+    // With no set open, a failed rep is only a stray movement.
+    expect(tracker.addFailedRep(9000)).toBeNull();
   });
 
   it("uses the cutoff it is given", () => {
     const tracker = new SetTracker("left");
+    tracker.calibrated = true;
     tracker.cutoff = 0.1;
     const updates = [100, 100, 88, 87].map((v, i) => tracker.addRep(rep(v), i * 3000, null));
     expect(updates.at(-1)!.stop).toBe(true);
@@ -89,12 +159,22 @@ describe("SetTracker", () => {
 
 describe("setDoses", () => {
   it("weights stimulus up to 20% velocity loss and fatigue up to 40%", () => {
+    // The fitted line loses 1% a rep: losses 0, 1% and 2%.
     const easy = setDoses({ reps: [100, 100, 98].map(record), load: 10 }, 10);
-    expect(easy.stimulus).toBeCloseTo(1.5 + 0.5 * (0.02 / 0.2));
-    expect(easy.fatigue).toBeCloseTo(1.2 + 1.2 * (0.02 / 0.4));
+    expect(easy.stimulus).toBeCloseTo(1.5 + 0.5 * (0.03 / 0.2));
+    expect(easy.fatigue).toBeCloseTo(1.2 + 1.2 * (0.03 / 0.4));
+    // Losses 0, 22.5% and 45%.
     const slow = setDoses({ reps: [100, 100, 55].map(record), load: 10 }, 10);
-    expect(slow.stimulus).toBeCloseTo(2);
-    expect(slow.fatigue).toBeCloseTo(2.4);
+    expect(slow.stimulus).toBeCloseTo(2.5);
+    expect(slow.fatigue).toBeCloseTo(0.4 + (0.4 + 1.2 * (0.225 / 0.4)) + 1.6);
+  });
+
+  it("counts a failed rep at full loss", () => {
+    const reps = [100, 98, 96].map(record);
+    const done = setDoses({ reps, load: 10 }, 10);
+    const failed = setDoses({ reps, load: 10, failed: true }, 10);
+    expect(failed.stimulus - done.stimulus).toBeCloseTo(1);
+    expect(failed.fatigue - done.fatigue).toBeCloseTo(1.6);
   });
 
   it("makes long sets cost more fatigue per unit of stimulus", () => {
