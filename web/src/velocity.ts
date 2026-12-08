@@ -8,22 +8,24 @@
 // is kept only as a secondary figure for the debug panel.
 //
 // A completed rep (repTracker.ts) runs from the frame the limb leaves the rest band (25% of the
-// range) to its return there, so "concentric" here means from that frame to the peak of the rep,
-// and "eccentric" from the peak back. Every rep is measured over the same part of its range, so reps
-// stay comparable with each other even though the first and last quarter of the movement are left out.
+// range) to its return there. For an exercise that lifts toward the peak (a curl), "concentric"
+// here means from that frame to the peak of the rep, and "eccentric" from the peak back; for one
+// that lowers to the peak first (a squat), the two are the other way round. Every rep is measured
+// over the same part of its range, so reps stay comparable with each other even though the first
+// and last quarter of the movement are left out.
 
 import { repProgress, type AngleRange, type Exercise, type Side } from "./exercises";
 import { ANGLES, JOINTS, MEDIAPIPE_LANDMARK, type AngleName, type JointName } from "./poseTrack";
 import type { RepSample } from "./tracking";
 
 export interface RepVelocity {
-  /** Time from leaving rest to reaching the top of the rep. */
+  /** Time spent lifting: from leaving rest to reaching the top of the rep, or for a squat, from leaving the bottom back to rest. */
   concentricMs: number;
   /** Time spent at the top before lowering. */
   topHoldMs: number;
-  /** Time from leaving the top back to rest. */
+  /** Time spent lowering: the other part of the rep. */
   eccentricMs: number;
-  /** Degrees travelled from leaving rest to reaching the top. */
+  /** Degrees travelled over the concentric phase. */
   romDegrees: number;
   /** romDegrees over the concentric time, in degrees per second: the main velocity figure. */
   meanConcentricVelocity: number;
@@ -84,15 +86,18 @@ export function repVelocity(rep: readonly RepSample[], exercise: Exercise, side:
   const peak = progress.findIndex((p) => p >= top);
   const lastAtTop = progress.length - 1 - [...progress].reverse().findIndex((p) => p >= top);
 
-  const concentricMs = times[peak] - times[0];
-  const eccentricMs = times.at(-1)! - times[lastAtTop];
+  // The concentric phase runs from frame c0 to c1: up to the top for a curl, back from it for a squat.
+  const towardPeak = exercise.concentric === "towardPeak";
+  const [c0, c1] = towardPeak ? [0, peak] : [lastAtTop, frames.length - 1];
+  const concentricMs = times[c1] - times[c0];
+  const eccentricMs = towardPeak ? times.at(-1)! - times[lastAtTop] : times[peak] - times[0];
   if (concentricMs <= 0) return null;
-  const romDegrees = Math.abs(smoothed[peak] - smoothed[0]);
+  const romDegrees = Math.abs(smoothed[c1] - smoothed[c0]);
 
   // Peak velocity: central differences over the smoothed angle, skipping filled-in frames, whose
   // straight-line interpolation says nothing about how fast the limb really moved.
   let peakVelocity = 0;
-  for (let i = 1; i < peak; i++) {
+  for (let i = c0 + 1; i < c1; i++) {
     if (frames[i].origin[angleName] !== "observed") continue;
     const dt = (times[i + 1] - times[i - 1]) / 1000;
     if (dt > 0) peakVelocity = Math.max(peakVelocity, Math.abs(smoothed[i + 1] - smoothed[i - 1]) / dt);
@@ -101,7 +106,7 @@ export function repVelocity(rep: readonly RepSample[], exercise: Exercise, side:
   const distal = JOINTS.indexOf(jointOfLandmark(exercise.joints[side][2]));
   let path = 0;
   let measured = true;
-  for (let i = 1; i <= peak && measured; i++) {
+  for (let i = c0 + 1; i <= c1 && measured; i++) {
     const a = frames[i - 1].positions?.[distal];
     const b = frames[i].positions?.[distal];
     if (!a || !b) measured = false;
