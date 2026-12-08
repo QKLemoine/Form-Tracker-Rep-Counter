@@ -652,6 +652,7 @@ function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
 }
 
 function renderHud(): void {
+  let anyStop = false;
   for (const side of SIDES) {
     const snap = snapshots?.[side];
     const els = hud[side];
@@ -665,21 +666,20 @@ function renderHud(): void {
     const progress = snap?.calibrationProgress;
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : lastView[side]?.sideOn === false ? "turn side-on" : "–";
-    els.loss.textContent = update ? percentText(update.velocityLoss) : "–";
+    const turn = !velocity && lastView[side]?.sideOn === false;
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : turn ? "turn side\u2011on" : "–";
+    // Guidance, not a reading: shown as a pill in the speed slot.
+    els.velocity.classList.toggle("guidance", turn);
+    els.loss.textContent = update ? `−${percentText(update.velocityLoss)}` : "";
     const stop = update?.stop ?? false;
+    anyStop ||= stop;
     els.panel.classList.toggle("stop", stop);
-    els.note.textContent = !snap
-      ? ""
-      : !snap.visible
-        ? "not visible"
-        : stop
-          ? `Stop set: ${percentText(update!.velocityLoss)} slower`
-          : progress
-            ? `calibrating ${progress.reps}/${progress.needed}`
-            : "";
+    els.bar.classList.toggle("stop", stop);
+    // The loss is already in the speed line, so the stop note is the one word.
+    els.note.textContent = !snap ? "" : !snap.visible ? "not visible" : stop ? "STOP" : progress ? `calibrating ${progress.reps}/${progress.needed}` : "";
     els.all.forEach((el) => el.classList.toggle("hidden-side", !snap?.visible));
   }
+  stage.classList.toggle("stop", anyStop);
   endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set);
   calibrateButton.textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
   calibrateButton.classList.toggle("active", session?.kind === "calibrate");
