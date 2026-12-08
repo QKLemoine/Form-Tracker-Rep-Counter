@@ -5,7 +5,7 @@
 import { DEFAULT_CALIBRATION_CONFIG, RangeCalibrator, type CalibrationConfig, type RepRejection } from "./calibration";
 import { SIDES, angleToPercent, jointAngle, type AngleRange, type Exercise, type Point, type Side } from "./exercises";
 import { HysteresisGate, OneEuroFilter } from "./filters";
-import type { ModelVariant } from "./pose";
+import type { ModelVariant } from "./poseModels";
 import { sideFrame, torsoLean, type Frame } from "./formScoring";
 import { JOINTS, MEDIAPIPE_LANDMARK, frameFromPose, interpolateFrame, type PoseTrackFrame } from "./poseTrack";
 import { DEFAULT_REP_CONFIG, RepTracker, type RepConfig, type RepPhase } from "./repTracker";

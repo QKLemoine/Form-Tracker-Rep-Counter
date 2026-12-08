@@ -47,7 +47,7 @@ To support advanced spatiotemporal analytics, I refactored the original monolith
    # or
    python -m src.trainer_app
    ```
-   The first run needs an internet connection: it downloads MediaPipe's pose model (~9 MB) to `~/.cache/form-trainer/` (or `$XDG_CACHE_HOME/form-trainer/`). Later runs reuse the cached copy and work offline.
+   The default (full) pose model is vendored in `web/public/models/`, so no download is needed. The lite and heavy models are downloaded on first use to `~/.cache/form-trainer/` (or `$XDG_CACHE_HOME/form-trainer/`). Every model is pinned to one file by its SHA-256 (`POSE_MODELS` in `src/core/PoseEstimationModule.py`, the same table as `web/src/poseModels.json`), and a file that doesn't match is refused.
 4. Controls:
    - `g` — start/stop recording a "golden" rep (the reference form to score against).
    - `q` — quit.
@@ -172,7 +172,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The pose-estimation smoke test loads the real model, so the first test run also needs internet to download it (see [How to Run](#how-to-run)).
+The pose-estimation smoke test loads the real (vendored) full model.
 
 The web app has its own unit tests, including replays of real landmark recordings in `web/src/fixtures/`:
 

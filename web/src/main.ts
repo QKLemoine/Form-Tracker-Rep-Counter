@@ -6,6 +6,7 @@ import { DEFAULT_CALIBRATION_CONFIG } from "./calibration";
 import { DEFAULT_EXERCISE, EXERCISES, SIDES, type AngleRange, type Side } from "./exercises";
 import { matchPercent, mostTypicalRep, repDistance, torsoSwing } from "./formScoring";
 import { PoseDetector, type ModelVariant, type Pose } from "./pose";
+import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
@@ -43,8 +44,8 @@ const MIN_SET_REPS = 2;
 const HISTORY_DAYS = 14;
 /** The pose model the page loads; tracking uses its visibility thresholds. */
 const POSE_MODEL: ModelVariant = "full";
-/** That model, as recorded in PoseTrack headers. */
-const POSE_SOURCE = "mediapipe-pose-full";
+/** That model, as recorded in PoseTrack headers: variant and the start of its pinned hash. */
+const POSE_SOURCE = poseSource(POSE_MODEL);
 
 /**
  * Which scorer the page shows and records golden reps for: joint angles by default, or the older
