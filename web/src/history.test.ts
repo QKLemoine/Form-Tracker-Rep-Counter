@@ -7,6 +7,7 @@ import {
   loadHistory,
   loadLoadPreference,
   parseSets,
+  parseStoredSets,
   referenceLoad,
   saveLoadPreference,
   trainingDays,
@@ -56,6 +57,17 @@ describe("parseSets", () => {
   });
 });
 
+describe("parseStoredSets", () => {
+  it("keeps the good sets of a list and counts the malformed ones", () => {
+    expect(parseStoredSets(JSON.stringify([set(1), { ...set(2), velocityLoss: null }, set(3)]))).toEqual({ sets: [set(1), set(3)], dropped: 1 });
+  });
+
+  it("rejects what is not a list", () => {
+    expect(parseStoredSets("{")).toBeNull();
+    expect(parseStoredSets("{}")).toBeNull();
+  });
+});
+
 describe("the log", () => {
   it("adds sets in time order and skips ones already logged", () => {
     expect(addSets("bicep_curl", [set(2000), set(1000)])).toBe(2);
@@ -72,6 +84,39 @@ describe("the log", () => {
     stubStorage({ setItem: () => { throw new Error("quota"); } });
     expect(addSets("bicep_curl", [set(1)])).toBeNull();
     expect(loadHistory("bicep_curl")).toEqual([]);
+  });
+
+  it("keeps every good set when one stored set is malformed", () => {
+    const key = "form-trainer:history:v1:bicep_curl";
+    const good = Array.from({ length: 50 }, (_, i) => set(1000 * (i + 1)));
+    const stored = JSON.stringify([...good.slice(0, 25), { ...set(999_999), velocityLoss: null }, ...good.slice(25)]);
+    items.set(key, stored);
+    expect(loadHistory("bicep_curl")).toEqual(good);
+    expect(addSets("bicep_curl", [set(100_000)], 42)).toBe(1);
+    expect(loadHistory("bicep_curl")).toEqual([...good, set(100_000)]);
+    // The unreadable original is kept, and so is the log before the write.
+    expect(items.get(`${key}:corrupt:42`)).toBe(stored);
+    expect(items.get(`${key}:backup`)).toBe(stored);
+  });
+
+  it("never writes over a stored log that is not a list of sets", () => {
+    const key = "form-trainer:history:v1:bicep_curl";
+    items.set(key, "{truncated");
+    expect(addSets("bicep_curl", [set(1)], 7)).toBeNull();
+    expect(items.get(key)).toBe("{truncated");
+    expect(items.get(`${key}:corrupt:7`)).toBe("{truncated");
+  });
+
+  it("does not store a set with a non-finite value", () => {
+    expect(addSets("bicep_curl", [set(1000), { ...set(2000), velocityLoss: NaN }])).toBe(1);
+    expect(addSets("bicep_curl", [set(3000)])).toBe(1);
+    expect(loadHistory("bicep_curl")).toEqual([set(1000), set(3000)]);
+  });
+
+  it("keeps the log before each write under a backup key", () => {
+    addSets("bicep_curl", [set(1000)]);
+    addSets("bicep_curl", [set(2000)]);
+    expect(parseSets(items.get("form-trainer:history:v1:bicep_curl:backup") ?? null)).toEqual([set(1000)]);
   });
 
   it("round-trips through export and import", () => {
