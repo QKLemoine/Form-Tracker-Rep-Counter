@@ -121,42 +121,60 @@ export function velocitySigma(reps: readonly { velocity: number }[]): number | n
   return Math.sqrt(squares / (reps.length - 2));
 }
 
-/** Velocity loss at which a rep's stimulus weight reaches its full value. */
+/**
+ * The outcome the stimulus dose is for: strength, as the model reads it through readiness (the
+ * speed of the first working set at the reference load). Not hypertrophy, for which long sets do
+ * add more (Pareja-Blanco et al. 2017, 2020); a hypertrophy outcome would need its own curve.
+ */
+export const STIMULUS_OUTCOME = "strength";
+/** Stimulus of a rep up to this velocity loss. Past it, each rep's stimulus decays. */
 const STIMULUS_FULL_LOSS = 0.2;
-/** Velocity loss at which a rep's fatigue weight reaches its full value. */
-const FATIGUE_FULL_LOSS = 0.4;
-/** Fatigue weight of a rep at full speed, and of a rep at or past FATIGUE_FULL_LOSS. */
-const FATIGUE_FRESH_WEIGHT = 0.4;
-const FATIGUE_FULL_WEIGHT = 1.6;
+const STIMULUS_REP_WEIGHT = 0.85;
+/** Velocity loss over which a rep's stimulus past STIMULUS_FULL_LOSS falls by a factor of e. */
+const STIMULUS_DECAY_LOSS = 0.1;
+/** Fatigue weight of a rep at full speed, and what it adds at FATIGUE_REFERENCE_LOSS, growing with the square of the loss. */
+const FATIGUE_FRESH_WEIGHT = 0.6;
+const FATIGUE_LOSS_WEIGHT = 1.2;
+const FATIGUE_REFERENCE_LOSS = 0.4;
 
 /**
- * Training doses of one set: what it adds to adaptation (stimulus) and to fatigue. Every rep
- * counts load / reference load (1 without a load or reference load), weighted by how slow it was
- * against the set's best:
+ * Training doses of one set: what it adds to adaptation (stimulus, for STIMULUS_OUTCOME,
+ * strength) and to fatigue. Every rep counts load / reference load (1 without a load or
+ * reference load), weighted by its velocity loss on the set's fitted line:
  *
- * - stimulus: from 0.5 for a rep at full speed up to 1 for a rep 20% or more slower. Reps past
- *   that add stimulus at the same rate, with no extra credit for grinding.
- * - fatigue: from 0.4 at full speed up to 1.6 for a rep 40% or more slower, so the last reps of
- *   a long set cost far more fatigue than they add stimulus. At the default 25% cutoff a set's
- *   two doses come out about equal, so the model's priors (about 10 units a session) fit both.
- *   Stopping at 10% costs about 0.88 units of fatigue per unit of stimulus; at 40%, about 1.16.
+ * - stimulus: concave and near-flat past 20% velocity loss. Each rep adds 0.85 up to 20% loss;
+ *   past that a rep's stimulus decays by a factor of e every further 10%, so a set's stimulus
+ *   levels off however long it goes on. On the planner's idealised sets a
+ *   set stopped at 40% gets about 5% more stimulus than one stopped at 20%, and one stopped at
+ *   10% about 75% of it.
+ * - fatigue: convex, 0.6 a rep plus 1.2 × (loss / 40%)², so each rep costs more than the one
+ *   before and the last reps of a long set cost far more fatigue than they add stimulus. A set
+ *   stopped at 40% costs about twice the fatigue of one stopped at 20%.
  *
- * A set that ended in a failed rep counts that rep too, at full loss.
+ * At the default 25% cutoff both doses come out about where the old linear weights put them
+ * (about 7 a set), so the model's priors (about 10 units a session) still fit. Stopping at 10%
+ * costs about 0.74 units of fatigue per unit of stimulus; at 20%, 0.83; at 40%, 1.70.
+ *
+ * A set that ended in a failed rep counts that rep too, at full loss: almost no stimulus and a
+ * large fatigue cost (about 8 reps' worth), as training to failure slows recovery
+ * (Morán-Navarro et al. 2017, doi:10.1007/s00421-017-3725-7) without adding strength.
  *
  * The shape, not the exact numbers, is what the evidence supports. Stopping squat sets at 20%
- * velocity loss gave the same strength gains as 40% with 40% fewer reps (Pareja-Blanco et al.
- * 2017, doi:10.1111/sms.12678), and velocity loss tracks metabolic stress (Sánchez-Medina and
- * González-Badillo 2011, doi:10.1249/MSS.0b013e318213f880). The weights themselves are
- * assumptions. The model learns how strongly each dose affects the user, so only the doses'
- * relative size between sets, and the stimulus-to-fatigue ratio across set lengths, matter.
+ * velocity loss gave the same strength gains as 40% with 40% fewer reps, and greater jump gains
+ * (Pareja-Blanco et al. 2017, doi:10.1111/sms.12678); across 0, 10, 20 and 40% loss, strength
+ * gains did not differ (Pareja-Blanco et al. 2020, doi:10.1249/MSS.0000000000002295). Velocity
+ * loss tracks metabolic stress (Sánchez-Medina and González-Badillo 2011,
+ * doi:10.1249/MSS.0b013e318213f880). The weights themselves are assumptions. The model learns how
+ * strongly each dose affects the user, so only the doses' relative size between sets, and the
+ * stimulus-to-fatigue ratio across set lengths, matter.
  */
 export function setDoses(set: { reps: readonly { velocity: number }[]; load: number | null; failed?: boolean }, referenceLoad: number | null): TrainingDose {
   const loadRatio = set.load && referenceLoad ? set.load / referenceLoad : 1;
   let stimulus = 0;
   let fatigue = 0;
   for (const loss of [...velocityLosses(set.reps), ...(set.failed ? [1] : [])]) {
-    stimulus += loadRatio * (0.5 + 0.5 * Math.min(1, loss / STIMULUS_FULL_LOSS));
-    fatigue += loadRatio * (FATIGUE_FRESH_WEIGHT + (FATIGUE_FULL_WEIGHT - FATIGUE_FRESH_WEIGHT) * Math.min(1, loss / FATIGUE_FULL_LOSS));
+    stimulus += loadRatio * STIMULUS_REP_WEIGHT * Math.exp(-Math.max(0, loss - STIMULUS_FULL_LOSS) / STIMULUS_DECAY_LOSS);
+    fatigue += loadRatio * (FATIGUE_FRESH_WEIGHT + FATIGUE_LOSS_WEIGHT * (loss / FATIGUE_REFERENCE_LOSS) ** 2);
   }
   return { stimulus, fatigue };
 }

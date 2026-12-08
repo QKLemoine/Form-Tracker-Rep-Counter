@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SET_CONFIG, SetTracker, velocitySigma, type RepQuality, type SetRecord } from "../sets";
 import { EXERCISES } from "../exercises";
 import type { RepVelocity } from "../velocity";
+import { FitnessFatigueModel } from "./fitnessFatigue";
 import { DEFAULT_PLANNER_CONFIG, plan, type Plan } from "./planner";
 import {
   DEFAULT_PLAN_SETTINGS,
@@ -204,6 +205,44 @@ describe("buildSideModel", () => {
     expect(trained.model.parameters().D.mean).toBeGreaterThan(fresh.model.parameters().D.mean);
     expect(trained.model.parameters().A.sd).toBeGreaterThan(fresh.model.parameters().A.sd);
     expect(buildSideModel(sets, "right", day(5, 9), 0).model.snapshot()).toEqual(fresh.model.snapshot());
+  });
+
+  it("counts the first reading once, as the centre of the baseline prior, net of earlier training", () => {
+    const sets = [0, 2, 4].map((n) => set(day(n), 100, 10));
+    for (const priorSessionsPerWeek of [0, 3]) {
+      // The model's predicted readiness at the start of each day it steps through, preload included.
+      const predicted: number[] = [];
+      const stepDay = FitnessFatigueModel.prototype.stepDay;
+      vi.spyOn(FitnessFatigueModel.prototype, "stepDay").mockImplementation(function (this: FitnessFatigueModel, ...args) {
+        predicted.push(this.readiness().mean);
+        return stepDay.apply(this, args);
+      });
+      const observe = vi.spyOn(FitnessFatigueModel.prototype, "observe");
+      const result = buildSideModel(sets, "right", day(5, 9), priorSessionsPerWeek);
+      // Five days replayed; the first is predicted at its own reading, adaptation and fatigue from before the log included.
+      expect(predicted.at(-5)).toBeCloseTo(100, 9);
+      // Only days 2 and 4 are observed.
+      expect(observe.mock.calls.map(([readiness]) => readiness)).toHaveLength(2);
+      expect(result.fit.readings).toBe(2);
+      vi.restoreAllMocks();
+    }
+    // With the first reading not observed, the baseline keeps its prior doubt until the second.
+    const one = buildSideModel([set(day(0), 100, 10)], "right", day(0, 21));
+    expect(one.model.parameters().p0.mean).toBeCloseTo(100, 9);
+    expect(one.model.parameters().p0.sd).toBeGreaterThan(24);
+  });
+
+  it("scales the priors from the median of the first three days, so a noisy first day doesn't skew them", () => {
+    const clean = buildSideModel([0, 2, 4, 7].map((n) => set(day(n), 100, 10)), "right", day(8, 9));
+    // The first day reads 40% fast.
+    const noisy = buildSideModel([0, 2, 4, 7].map((n) => set(day(n), n === 0 ? 140 : 100, 10)), "right", day(8, 9));
+    const { prior, processNoise } = clean.model.config;
+    expect(noisy.model.config.prior.kA).toEqual(prior.kA);
+    expect(noisy.model.config.prior.kD).toEqual(prior.kD);
+    expect(noisy.model.config.prior.p0.sd).toBe(prior.p0.sd);
+    expect(noisy.model.config.processNoise).toEqual(processNoise);
+    // Its reading enters once, with the baseline's wide prior doubt, so the later readings outweigh it.
+    expect(noisy.model.parameters().p0.mean).toBeLessThan(110);
   });
 
   it("plans from tomorrow once today's training is in", () => {

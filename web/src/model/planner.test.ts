@@ -27,9 +27,20 @@ describe("prescriptionDose", () => {
   it("rises with sets and with the cutoff, and is zero for no sets", () => {
     for (const part of ["stimulus", "fatigue"] as const) {
       expect(prescriptionDose({ sets: 4, cutoff: 0.2 })[part]).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 })[part]);
-      expect(prescriptionDose({ sets: 3, cutoff: 0.4 })[part]).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 })[part]);
+      expect(prescriptionDose({ sets: 3, cutoff: 0.2 })[part]).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.1 })[part]);
     }
+    expect(prescriptionDose({ sets: 3, cutoff: 0.4 }).fatigue).toBeGreaterThan(prescriptionDose({ sets: 3, cutoff: 0.2 }).fatigue);
     expect(prescriptionDose({ sets: 0, cutoff: 0.2 })).toEqual({ stimulus: 0, fatigue: 0 });
+  });
+
+  // Audit A-14: stimulus (for strength) is near-flat past 20% velocity loss (Pareja-Blanco et al.
+  // 2017, 2020), so stopping later buys fatigue, not stimulus. Before, stimulus rose linearly with
+  // reps and a 40% set got 1.7 times the stimulus of a 20% one.
+  it("gives a set stopped at 40% about the stimulus of one stopped at 20%", () => {
+    const vl20 = prescriptionDose({ sets: 3, cutoff: 0.2 });
+    const vl40 = prescriptionDose({ sets: 3, cutoff: 0.4 });
+    expect(Math.abs(vl40.stimulus / vl20.stimulus - 1)).toBeLessThan(0.1);
+    expect(vl40.fatigue / vl20.fatigue).toBeGreaterThan(1.8);
   });
 
   it("costs more fatigue per unit of stimulus the later a set stops", () => {
@@ -38,7 +49,8 @@ describe("prescriptionDose", () => {
       return d.fatigue / d.stimulus;
     };
     expect(ratio(0.2)).toBeGreaterThan(ratio(0.1));
-    expect(ratio(0.4)).toBeGreaterThan(ratio(0.2) * 1.15);
+    // Fatigue is convex and stimulus near-flat past 20% (A-14), so the ratio about doubles from 20% to 40%; the old linear weights moved it 25%.
+    expect(ratio(0.4)).toBeGreaterThan(ratio(0.2) * 1.8);
   });
 });
 
