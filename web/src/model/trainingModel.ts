@@ -29,7 +29,10 @@
  *
  * The model is then replayed day by day from the first logged day, so it is always rebuilt from
  * the log and never needs storing. Readiness is measured in deg/s, so the priors are scaled to the
- * user's first measurement. The model's defaults assume about 200 deg/s, which is a fast curl.
+ * median of the user's first three measurements; the model's defaults assume about 200 deg/s,
+ * which is a fast curl. The baseline p0 is centred so the model predicts the first measurement,
+ * net of the effect of any training before the log (the preload), and that measurement is not
+ * observed again: it enters the filter once, as the prior.
  */
 
 import { dayKey, referenceLoad } from "../history";
@@ -74,6 +77,8 @@ const SLOPE_WINDOW_DAYS = 56;
 const PRELOAD_DAYS = 42;
 /** Dose uncertainty, as a fraction of the dose, of training the user only described. */
 const PRELOAD_DOSE_FRACTION = 0.5;
+/** First readings whose median sets the scale of the model's priors. */
+const PRIOR_SCALE_DAYS = 3;
 
 export interface ModelDay {
   day: string;
@@ -247,6 +252,12 @@ export interface SideModel {
   fit: ModelFit;
 }
 
+const median = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
 const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 
 /**
@@ -273,16 +284,25 @@ export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   if (days.length === 0) return { model: new FitnessFatigueModel(), startDate: today, sessions: 0, recentWeeklyDose: 0, learning: true, fit: modelFit([]) };
 
-  const scale = days[0].readiness / 200;
+  // The priors' scale is the median of the first few readings, so one noisy first day can't
+  // mis-scale every gain prior and the fatigue limit.
+  const typical = median(days.slice(0, PRIOR_SCALE_DAYS).map((d) => d.readiness));
+  const scale = typical / 200;
   const model = new FitnessFatigueModel({
     prior: {
-      p0: { mean: days[0].readiness, sd: 0.25 * days[0].readiness },
+      p0: { mean: days[0].readiness, sd: 0.25 * typical },
       kA: { mean: 0.15 * scale, sd: 0.15 * scale },
       kD: { mean: 0.8 * scale, sd: 0.6 * scale },
     },
     processNoise: { p0: 0.3 * scale, kA: 0.001 * scale, kD: 0.005 * scale },
   });
   preload(model, priorSessionsPerWeek);
+  // Centre p0 so the model predicts the first reading: y0 minus the effect kA·A − kD·D of the
+  // preloaded training. Nothing has been observed, so p0 is uncorrelated with the rest and moving
+  // its mean is exact. The first reading is then not observed again below.
+  const snapshot = model.snapshot();
+  snapshot.x[2] += days[0].readiness - model.readiness().mean;
+  model.restore(snapshot);
   const byDay = new Map(days.map((d) => [d.day, d]));
   const trainedToday = byDay.has(dayKey(today.getTime()));
   const startDate = trainedToday ? addDays(today, 1) : today;
@@ -290,7 +310,7 @@ export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side
   const nis: number[] = [];
   for (let date = parseDay(days[0].day); date < startDate; date = addDays(date, 1)) {
     const record = byDay.get(dayKey(date.getTime()));
-    if (record) nis.push(model.observe(record.readiness, readinessVariance(record, model.readiness().mean)).nis);
+    if (record && record !== days[0]) nis.push(model.observe(record.readiness, readinessVariance(record, model.readiness().mean)).nis);
     model.stepDay(record?.dose ?? 0);
     fatigueDoses.push(record?.dose.fatigue ?? 0);
   }
