@@ -4,11 +4,12 @@
 // and keep it safe from the browser clearing site data; the fitness-fatigue model is fitted from it.
 //
 // The log is in format v2: each rep also keeps how well it was measured (sets.ts RepQuality), and
-// each set its velocity spread and whether it ended in a failed rep. A v1 log is moved to v2 the
+// each set its velocity spread and whether it ended in a failed rep, and optionally the reps the
+// user said they had left in reserve (tapped after the set; recordRir). A v1 log is moved to v2 the
 // first time it is read or written (migrations.ts), and v1 export files still import.
 
 import { historyV1ToV2, migrateHistoryV1 } from "./migrations";
-import { velocitySigma, type RepQuality, type RepRecord, type SetRecord } from "./sets";
+import { isRir, velocitySigma, type RepQuality, type RepRecord, type SetRecord } from "./sets";
 import { load, save } from "./storage";
 
 const historyKey = (exerciseName: string) => `form-trainer:history:v2:${exerciseName}`;
@@ -54,12 +55,13 @@ function parseRep(data: unknown): RepRecord | null {
  */
 export function parseSet(data: unknown): SetRecord | null {
   if (typeof data !== "object" || data === null) return null;
-  const { side, startedAt, endedAt, load: weight, reps, velocityLoss, failed, velocitySigma: sigma } = data as Record<string, unknown>;
+  const { side, startedAt, endedAt, load: weight, reps, velocityLoss, failed, velocitySigma: sigma, rir } = data as Record<string, unknown>;
   if (side !== "left" && side !== "right") return null;
   if (![startedAt, endedAt, velocityLoss].every(isFiniteNumber)) return null;
   if (weight !== null && !(isFiniteNumber(weight) && weight > 0)) return null;
   if (failed !== undefined && typeof failed !== "boolean") return null;
   if (sigma !== undefined && sigma !== null && !(isFiniteNumber(sigma) && sigma >= 0)) return null;
+  if (rir !== undefined && !isRir(rir)) return null;
   if (!Array.isArray(reps) || reps.length === 0) return null;
   const parsed = reps.map(parseRep);
   if (parsed.some((rep) => rep === null)) return null;
@@ -73,6 +75,7 @@ export function parseSet(data: unknown): SetRecord | null {
     velocityLoss: velocityLoss as number,
     failed: failed === true,
     velocitySigma: sigma === undefined ? velocitySigma(repRecords) : (sigma as number | null),
+    ...(rir === undefined ? {} : { rir: rir as number }),
   };
 }
 
@@ -146,6 +149,32 @@ export function addSets(exerciseName: string, sets: readonly SetRecord[], now = 
   if (fresh.length === 0) return 0;
   if (raw !== null && !setRaw(backupKey(exerciseName), raw)) return null;
   return save(key, [...existing, ...fresh].sort(byStart)) ? fresh.length : null;
+}
+
+/**
+ * Store the reps in reserve the user tapped for a logged set, found by side and start time, or
+ * clear it with null. Returns false if nothing was changed: no such set, an answer that is not
+ * 0-4, storage refused, or a stored log with unreadable sets (left for addSets to deal with, so
+ * this never writes over what it could not read). The previous log is kept under the backup key.
+ */
+export function recordRir(exerciseName: string, side: SetRecord["side"], startedAt: number, rir: number | null): boolean {
+  if (rir !== null && !isRir(rir)) return false;
+  const key = historyKey(exerciseName);
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(key);
+  } catch {
+    return false;
+  }
+  const stored = parseStoredSets(raw);
+  if (!stored || stored.dropped > 0) return false;
+  const index = stored.sets.findIndex((set) => set.side === side && set.startedAt === startedAt);
+  if (index < 0) return false;
+  const { rir: _old, ...rest } = stored.sets[index];
+  const sets = [...stored.sets];
+  sets[index] = rir === null ? rest : { ...rest, rir };
+  if (!setRaw(backupKey(exerciseName), raw!)) return false;
+  return save(key, sets);
 }
 
 export interface HistoryExport {

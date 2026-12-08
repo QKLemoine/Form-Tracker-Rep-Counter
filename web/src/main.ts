@@ -9,7 +9,7 @@ import { PoseDetector, type ModelVariant, type Pose } from "./pose";
 import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
-import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
+import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, recordRir, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
 import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
 import {
   buildSideModel,
@@ -26,7 +26,7 @@ import {
 } from "./model/trainingModel";
 import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
-import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
+import { DEFAULT_SET_CONFIG, RIR_CHOICES, RIR_MAX, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
 import { MotionTracker, trackingConfigFor, type SideSnapshot } from "./tracking";
 import { FrameClock } from "./frameClock";
@@ -75,6 +75,7 @@ const resetCalibrationButton = $<HTMLButtonElement>("#reset-calibration");
 const weightInput = $<HTMLInputElement>("#weight");
 const weightUnitSelect = $<HTMLSelectElement>("#weight-unit");
 const endSetButton = $<HTMLButtonElement>("#end-set");
+const rirPrompts = $<HTMLDivElement>("#rir-prompts");
 const historyToggle = $<HTMLButtonElement>("#history-toggle");
 const historyPanel = $<HTMLElement>("#history");
 const historyList = $<HTMLOListElement>("#history-list");
@@ -341,8 +342,43 @@ function logSet(set: SetRecord | null): void {
   if (set.reps.length < MIN_SET_REPS) return;
   const added = addSets(exercise.name, [set]);
   showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  if (added !== null) askRir(set);
   renderHistory();
   schedulePlans();
+}
+
+/**
+ * After a logged set, one tap for the reps the user had left in reserve (audit A-16), stored with
+ * the set. Skippable, and replaced by the side's next set if left unanswered.
+ */
+function askRir(set: SetRecord): void {
+  const exerciseName = exercise.name;
+  rirPrompts.querySelector(`[data-rir-side="${set.side}"]`)?.remove();
+  const row = document.createElement("div");
+  row.className = "rir-prompt";
+  row.dataset.rirSide = set.side;
+  const label = document.createElement("span");
+  label.textContent = `${capitalized(set.side)} set: reps left in reserve?`;
+  row.append(label);
+  for (const rir of RIR_CHOICES) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = rir === RIR_MAX ? `${rir}+` : String(rir);
+    button.addEventListener("click", () => {
+      row.remove();
+      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.");
+      renderHistory();
+      schedulePlans();
+    });
+    row.append(button);
+  }
+  const skip = document.createElement("button");
+  skip.type = "button";
+  skip.className = "quiet";
+  skip.textContent = "Skip";
+  skip.addEventListener("click", () => row.remove());
+  row.append(skip);
+  rirPrompts.append(row);
 }
 
 let plansScheduled = false;
@@ -729,7 +765,8 @@ function renderHistory(): void {
       side.dataset.side = set.side;
       side.textContent = capitalized(set.side);
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}`);
+      const reserve = set.rir === undefined ? "" : ` · ${set.rir}${set.rir === RIR_MAX ? "+" : ""} in reserve`;
+      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}${reserve}`);
       item.append(line);
     }
     historyList.append(item);

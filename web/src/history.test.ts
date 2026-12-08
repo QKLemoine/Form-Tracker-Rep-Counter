@@ -8,6 +8,7 @@ import {
   loadLoadPreference,
   parseSets,
   parseStoredSets,
+  recordRir,
   referenceLoad,
   saveLoadPreference,
   trainingDays,
@@ -54,6 +55,8 @@ describe("parseSets", () => {
     ["no reps", JSON.stringify([{ ...set(1), reps: [] }])],
     ["a bad rep", JSON.stringify([{ ...set(1), reps: [{ t: 1, velocity: "fast", concentricMs: 1, romDegrees: 1 }] }])],
     ["zero load", JSON.stringify([{ ...set(1), load: 0 }])],
+    ["reps in reserve out of range", JSON.stringify([{ ...set(1), rir: 5 }])],
+    ["reps in reserve not a whole number", JSON.stringify([{ ...set(1), rir: 1.5 }])],
     ["one bad set among good ones", JSON.stringify([set(1), { ...set(2), startedAt: null }])],
   ])("rejects %s", (_name, json) => {
     expect(parseSets(json)).toBeNull();
@@ -169,5 +172,50 @@ describe("helpers", () => {
     saveLoadPreference("bicep_curl", { kg: 9.07, unit: "lb" });
     expect(loadLoadPreference("bicep_curl")).toEqual({ kg: 9.07, unit: "lb" });
     expect(loadLoadPreference("squat")).toEqual({ kg: null, unit: "kg" });
+  });
+});
+
+describe("reps in reserve (audit A-16)", () => {
+  it("is optional: sets without it, v1 and v2, still load", () => {
+    expect(parseSets(JSON.stringify([set(1)]))).toEqual([set(1)]);
+    expect(parseSets(JSON.stringify([set(1)]))![0]).not.toHaveProperty("rir");
+    items.set("form-trainer:history:v1:bicep_curl", JSON.stringify([set(1000)]));
+    expect(loadHistory("bicep_curl")).toEqual([set(1000)]);
+  });
+
+  it("is stored with the set it was tapped for, and survives export and import", () => {
+    addSets("bicep_curl", [set(1000), set(1000, 10, "left"), set(2000)]);
+    expect(recordRir("bicep_curl", "left", 1000, 2)).toBe(true);
+    expect(recordRir("bicep_curl", "right", 2000, 4)).toBe(true);
+    expect(loadHistory("bicep_curl").map((s) => [s.side, s.startedAt, s.rir])).toEqual([
+      ["right", 1000, undefined],
+      ["left", 1000, 2],
+      ["right", 2000, 4],
+    ]);
+    const file = JSON.stringify(exportHistory(["bicep_curl"], new Date(0)));
+    stubStorage();
+    importHistory(file, ["bicep_curl"]);
+    expect(loadHistory("bicep_curl")[1].rir).toBe(2);
+  });
+
+  it("can be cleared, and keeps the log before the change under the backup key", () => {
+    addSets("bicep_curl", [set(1000)]);
+    recordRir("bicep_curl", "right", 1000, 1);
+    expect(recordRir("bicep_curl", "right", 1000, null)).toBe(true);
+    expect(loadHistory("bicep_curl")).toEqual([set(1000)]);
+    expect(parseSets(items.get("form-trainer:history:v2:bicep_curl:backup") ?? null)).toEqual([{ ...set(1000), rir: 1 }]);
+  });
+
+  it("changes nothing for an unknown set, a bad answer, or a log it cannot fully read", () => {
+    addSets("bicep_curl", [set(1000)]);
+    const before = items.get("form-trainer:history:v2:bicep_curl");
+    expect(recordRir("bicep_curl", "right", 9999, 1)).toBe(false);
+    expect(recordRir("bicep_curl", "right", 1000, 7)).toBe(false);
+    expect(recordRir("bicep_curl", "right", 1000, -1)).toBe(false);
+    expect(items.get("form-trainer:history:v2:bicep_curl")).toBe(before);
+    const corrupt = JSON.stringify([set(1000), { nope: 1 }]);
+    items.set("form-trainer:history:v2:bicep_curl", corrupt);
+    expect(recordRir("bicep_curl", "right", 1000, 1)).toBe(false);
+    expect(items.get("form-trainer:history:v2:bicep_curl")).toBe(corrupt);
   });
 });

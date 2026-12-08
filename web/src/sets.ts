@@ -65,7 +65,20 @@ export interface SetRecord {
   failed: boolean;
   /** Spread of the reps' velocities about the set's fitted line (velocitySigma), deg/s; null under three reps. */
   velocitySigma: number | null;
+  /**
+   * Reps the user said they had left in reserve when the set ended, tapped after it (audit A-16):
+   * 0-3, or 4 for "4 or more". Absent if they skipped it, and on sets logged before it was asked.
+   */
+  rir?: number;
 }
+
+/** The answers to "reps left in reserve?" after a set: 0-3, and 4 meaning 4 or more. */
+export const RIR_CHOICES = [0, 1, 2, 3, 4] as const;
+/** The largest answer, which means "this many or more". */
+export const RIR_MAX = 4;
+
+/** True for a stored or tapped reps-in-reserve answer. */
+export const isRir = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= RIR_MAX;
 
 export interface SetConfig {
   /** A set ends once this long has passed with no rep. */
