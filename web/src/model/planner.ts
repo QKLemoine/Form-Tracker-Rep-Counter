@@ -142,7 +142,9 @@ const MAX_START_DELAY = 7;
 
 /**
  * Every candidate schedule, starting on a day whose weekday is `startWeekday`. Always includes
- * all-rest. Each weekly template also comes in versions that skip its sessions in the first 1 to 7
+ * all-rest. No schedule trains on two days in a row: the model's fatigue fades over a week and
+ * has no faster part, so it would underrate how tired the day after a session leaves the user
+ * (audit A-08), and a weekly template that can only fit on adjacent days is left out. Each weekly template also comes in versions that skip its sessions in the first 1 to 7
  * days, so a user carrying leftover fatigue can wait a few days instead of resting two weeks. The
  * set does not depend on the fatigue limit, so a looser limit can only add choices.
  */
@@ -151,7 +153,10 @@ export function candidateSchedules(config: PlannerConfig, startWeekday: number):
   const out: Candidate[] = [rest];
   const available = [...new Set(config.trainingWeekdays)];
   for (let perWeek = 1; perWeek <= Math.min(config.maxSessionsPerWeek, available.length); perWeek++) {
-    const weekdays = new Set(spreadWeekdays(available, perWeek));
+    const picked = spreadWeekdays(available, perWeek);
+    // spreadWeekdays maximises the smallest gap, so if its pick has adjacent days, every pick does.
+    if (picked.some((d, i) => (picked[(i + 1) % picked.length] - d + 7) % 7 === 1)) continue;
+    const weekdays = new Set(picked);
     const trainingDays = Array.from({ length: config.horizonDays }, (_, i) => i).filter((i) => weekdays.has((startWeekday + i) % 7));
     // Only delays that skip a different number of sessions give different schedules.
     const delays: number[] = [];

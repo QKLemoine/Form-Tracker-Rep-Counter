@@ -54,6 +54,16 @@ describe("spreadWeekdays", () => {
 });
 
 describe("candidateSchedules", () => {
+  it("never trains on two days in a row", () => {
+    for (const trainingWeekdays of [[1, 3, 5], [1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5, 6], [1, 2], [0, 6], [2, 3, 5, 6]]) {
+      for (let start = 0; start < 7; start++) {
+        const candidates = candidateSchedules(withDefaults({ trainingWeekdays }), start);
+        expect(candidates.some((c) => c.sessionsPerWeek > 0)).toBe(true);
+        for (const c of candidates) c.days.forEach((d, i) => expect(d !== null && c.days[i + 1] != null).toBe(false));
+      }
+    }
+  });
+
   it("builds over a hundred schedules, all on available days, including all-rest", () => {
     const config = { ...DEFAULT_PLANNER_CONFIG, trainingWeekdays: [1, 2, 4, 6] };
     const candidates = candidateSchedules(config, 0);
