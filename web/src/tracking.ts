@@ -5,6 +5,7 @@
 import { DEFAULT_CALIBRATION_CONFIG, RangeCalibrator, type CalibrationConfig, type RepRejection } from "./calibration";
 import { SIDES, angleToPercent, jointAngle, type AngleRange, type Exercise, type Point, type Side } from "./exercises";
 import { HysteresisGate, OneEuroFilter } from "./filters";
+import type { ModelVariant } from "./poseModels";
 import { sideFrame, torsoLean, type Frame } from "./formScoring";
 import { JOINTS, MEDIAPIPE_LANDMARK, frameFromPose, interpolateFrame, type PoseTrackFrame } from "./poseTrack";
 import { DEFAULT_REP_CONFIG, RepTracker, type RepConfig, type RepPhase } from "./repTracker";
@@ -12,8 +13,8 @@ import { imageAngleFrame, repView, type RepView } from "./view";
 
 /** One pose, indexable by MediaPipe landmark id. */
 export interface PoseInput {
-  /** Position in the image, normalized to 0-1 per axis, with a visibility score. */
-  image: ArrayLike<{ x: number; y: number; visibility?: number }>;
+  /** Position in the image, normalized to 0-1 per axis, with visibility (not occluded) and presence (in the frame) scores. */
+  image: ArrayLike<{ x: number; y: number; visibility?: number; presence?: number }>;
   /** Estimated 3D position in metres. */
   world: ArrayLike<{ x: number; y: number; z: number }>;
 }
@@ -24,6 +25,8 @@ export interface TrackingConfig {
   /** A visible side becomes hidden once that has been below this for `visibilityFrames` frames. Frames below it are never used. */
   visibilityExit: number;
   visibilityFrames: number;
+  /** A frame whose least present joint scores below this is never used: the pose model thinks that joint is out of the picture. */
+  presenceMin: number;
   /** A rep in progress is dropped once its side has gone this long without a usable frame. */
   hiddenGraceMs: number;
   /** After a gap this long the angle filter starts fresh instead of blending in stale values. */
@@ -39,10 +42,23 @@ export interface TrackingConfig {
   calibration: CalibrationConfig;
 }
 
+/**
+ * Visibility is an uncalibrated score whose scale differs by pose model, so each has its own thresholds.
+ * Measured on the audit's recorded curls (docs/audit, CV-3): a hidden arm's least visible joint stays
+ * under 0.12 with full and 0.07 with heavy (0.42 with lite, which the enter threshold keeps out),
+ * while heavy scores a clearly visible arm far lower than full does (side-on p5 0.61 vs 0.93).
+ */
+export const VISIBILITY_THRESHOLDS: Record<ModelVariant, { visibilityEnter: number; visibilityExit: number }> = {
+  lite: { visibilityEnter: 0.6, visibilityExit: 0.4 },
+  full: { visibilityEnter: 0.6, visibilityExit: 0.4 },
+  heavy: { visibilityEnter: 0.4, visibilityExit: 0.2 },
+};
+
 export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
-  visibilityEnter: 0.6,
-  visibilityExit: 0.4,
+  ...VISIBILITY_THRESHOLDS.full,
   visibilityFrames: 3,
+  // Above 0.5 on all but about 1% of a visible arm's frames in the same footage.
+  presenceMin: 0.5,
   hiddenGraceMs: 1000,
   filterResetMs: 500,
   jumpConfirmFrames: 3,
@@ -52,6 +68,11 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   autoCalibrate: true,
   calibration: DEFAULT_CALIBRATION_CONFIG,
 };
+
+/** The default config with the visibility thresholds for `variant`, the pose model the landmarks come from. */
+export function trackingConfigFor(variant: ModelVariant): TrackingConfig {
+  return { ...DEFAULT_TRACKING_CONFIG, ...VISIBILITY_THRESHOLDS[variant] };
+}
 
 /** One frame of a rep, in the form each scorer reads: image positions (formScoring.ts) and the PoseTrack frame (angleScoring.ts). */
 export interface RepSample {
@@ -208,7 +229,8 @@ class SideTracker {
     // Nor is a frame whose angle jumps faster than the limb can move: a misread, even when confident.
     // A non-finite coordinate is a missing pose: it would pass the jump check and stick in the filter.
     const finite = pose !== null && rawAngle !== null && Number.isFinite(rawAngle) && joints.every((id) => Number.isFinite(pose.image[id].x) && Number.isFinite(pose.image[id].y));
-    const confident = finite && visible && leastVisible >= this.config.visibilityExit;
+    const present = pose !== null && joints.every((id) => (pose.image[id].presence ?? 1) >= this.config.presenceMin);
+    const confident = finite && present && visible && leastVisible >= this.config.visibilityExit;
     const usable = confident && this.plausible(rawAngle!, timeMs);
     let completedRep: RepSample[] | null = null;
     let calibrationEvent: CalibrationEvent | null = null;

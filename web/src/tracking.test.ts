@@ -5,7 +5,7 @@ import rightFixture from "./fixtures/curl-side-right.json";
 import frontFixture from "./fixtures/curl-front-screenrec.json";
 import { repDistance, type Frame } from "./formScoring";
 import { playback, recordFrame, type LandmarkRecording } from "./recording";
-import { DEFAULT_TRACKING_CONFIG, MotionTracker, type PoseInput, type RepSample, type SideSnapshot } from "./tracking";
+import { DEFAULT_TRACKING_CONFIG, MotionTracker, trackingConfigFor, type PoseInput, type RepSample, type SideSnapshot } from "./tracking";
 
 const curl = EXERCISES.bicep_curl;
 const FRAME_MS = 33;
@@ -268,32 +268,34 @@ interface ArmSpec {
   /** True elbow angle in degrees. */
   angle: number;
   visibility?: number;
+  /** The arm's joints' presence score; left out, as old recordings do, it isn't checked. */
+  presence?: number;
   /** "side": the forearm swings in the image plane. "front": it swings toward the camera. */
   view?: "side" | "front";
 }
 
 interface SyntheticPose {
-  image: { x: number; y: number; visibility: number }[];
+  image: { x: number; y: number; visibility: number; presence?: number }[];
   world: { x: number; y: number; z: number }[];
 }
 
 /** A pose with each arm at the given elbow angle. World and image coordinates share one scale. */
 function pose(arms: Record<Side, ArmSpec>): SyntheticPose {
   const result: SyntheticPose = { image: [], world: [] };
-  const put = (id: number, x: number, y: number, z: number, visibility: number) => {
-    result.image[id] = { x, y, visibility };
+  const put = (id: number, x: number, y: number, z: number, visibility: number, presence?: number) => {
+    result.image[id] = presence === undefined ? { x, y, visibility } : { x, y, visibility, presence };
     result.world[id] = { x, y, z };
   };
   for (const side of SIDES) {
-    const { angle, visibility = 0.95, view = "side" } = arms[side];
+    const { angle, visibility = 0.95, presence, view = "side" } = arms[side];
     const [shoulder, elbow, wrist] = curl.joints[side];
     const x = side === "left" ? 0.6 : 0.4;
     const radians = (angle * Math.PI) / 180;
     // The upper arm hangs straight down; the forearm makes `angle` with it.
     const reach = 0.2 * Math.sin(radians);
-    put(shoulder, x, 0.3, 0, visibility);
-    put(elbow, x, 0.5, 0, visibility);
-    put(wrist, x + (view === "side" ? reach : 0), 0.5 - 0.2 * Math.cos(radians), view === "front" ? -reach : 0, visibility);
+    put(shoulder, x, 0.3, 0, visibility, presence);
+    put(elbow, x, 0.5, 0, visibility, presence);
+    put(wrist, x + (view === "side" ? reach : 0), 0.5 - 0.2 * Math.cos(radians), view === "front" ? -reach : 0, visibility, presence);
     put(side === "left" ? 23 : 24, x, 0.8, 0, 0.95);
   }
   return result;
@@ -533,6 +535,37 @@ describe("configuration and ranges", () => {
 
   it("uses the visibility thresholds it documents", () => {
     expect(DEFAULT_TRACKING_CONFIG.visibilityEnter).toBeGreaterThan(DEFAULT_TRACKING_CONFIG.visibilityExit);
+    for (const variant of ["lite", "full", "heavy"] as const) {
+      const config = trackingConfigFor(variant);
+      expect(config.visibilityEnter).toBeGreaterThan(config.visibilityExit);
+    }
+    expect(trackingConfigFor("full")).toEqual(DEFAULT_TRACKING_CONFIG);
+  });
+
+  it("uses the heavy model's lower visibility scale for it, and only for it", () => {
+    // Heavy scores a clearly visible arm around 0.45 where full would score it near 1.
+    const angles = [...hold(170, 10), ...sweep(170, 55), ...hold(170, 10), ...sweep(170, 55), ...hold(170, 10)];
+    const frames = sequence(angles.length, (i) => ({ left: { angle: angles[i] }, right: { angle: angles[i], visibility: 0.45 } }));
+    expect(feed(new MotionTracker(curl, trackingConfigFor("heavy")), frames).last.right.count).toBe(2);
+    expect(feed(new MotionTracker(curl, trackingConfigFor("full")), frames).last.right.count).toBe(0);
+    expect(feed(new MotionTracker(curl, trackingConfigFor("lite")), frames).last.right.count).toBe(0);
+  });
+
+  it("never counts a hidden arm with the heavy model either", () => {
+    const angles = [...hold(170, 10), ...sweep(170, 55), ...hold(170, 10), ...sweep(170, 55), ...hold(170, 10)];
+    const frames = sequence(angles.length, (i) => ({ left: { angle: angles[i] }, right: { angle: angles[i], visibility: 0.07 } }));
+    const { last } = feed(new MotionTracker(curl, trackingConfigFor("heavy")), frames);
+    expect(last.left.count).toBe(2);
+    expect(last.right.count).toBe(0);
+  });
+
+  it("does not use frames whose joints the model reports as out of the picture, however visible", () => {
+    const angles = [...hold(170, 10), ...sweep(170, 55), ...hold(170, 10), ...sweep(170, 55), ...hold(170, 10)];
+    const outside = sequence(angles.length, (i) => ({ left: { angle: angles[i], presence: 0.9 }, right: { angle: angles[i], visibility: 0.95, presence: 0.3 } }));
+    const { last, history } = feed(new MotionTracker(curl), outside);
+    expect(last.left.count).toBe(2);
+    expect(last.right.count).toBe(0);
+    expect(history.right.some((snap) => snap.updated)).toBe(false);
   });
 });
 

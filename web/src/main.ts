@@ -5,7 +5,8 @@ import { angleFrames, angleMatchPercent, angleRepDistance, collectingGoldenReps,
 import { DEFAULT_CALIBRATION_CONFIG } from "./calibration";
 import { DEFAULT_EXERCISE, EXERCISES, SIDES, type AngleRange, type Side } from "./exercises";
 import { matchPercent, mostTypicalRep, repDistance, torsoSwing } from "./formScoring";
-import { PoseDetector, type Pose } from "./pose";
+import { PoseDetector, type ModelVariant, type Pose } from "./pose";
+import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
@@ -27,7 +28,7 @@ import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
 import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
-import { MotionTracker, type SideSnapshot } from "./tracking";
+import { MotionTracker, trackingConfigFor, type SideSnapshot } from "./tracking";
 import { repVelocity, type RepVelocity } from "./velocity";
 import { SIDE_ON_MAX_YAW, type RepView } from "./view";
 
@@ -42,8 +43,10 @@ const SIDE_COLOR: Record<Side, string> = { left: "#6cb6ff", right: "#ffd166" };
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
 const HISTORY_DAYS = 14;
-/** The pose model PoseDetector loads by default, as recorded in PoseTrack headers. */
-const POSE_SOURCE = "mediapipe-pose-full";
+/** The pose model the page loads; tracking uses its visibility thresholds. */
+const POSE_MODEL: ModelVariant = "full";
+/** That model, as recorded in PoseTrack headers: variant and the start of its pinned hash. */
+const POSE_SOURCE = poseSource(POSE_MODEL);
 
 /**
  * Which scorer the page shows and records golden reps for: joint angles by default, or the older
@@ -111,7 +114,7 @@ type Session =
 const CALIBRATION_WAIT_MS = 20000;
 
 let exercise = EXERCISES[DEFAULT_EXERCISE];
-let tracker = new MotionTracker(exercise);
+let tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
 let snapshots: Record<Side, SideSnapshot> | null = null;
 const noDistances = (): Record<Side, Record<Scorer, number | null>> => ({ left: { angle: null, position: null }, right: { angle: null, position: null } });
 /** Distance of each side's last completed rep from each scorer's golden rep, once there is one. */
@@ -208,7 +211,7 @@ async function startCamera(): Promise<void> {
 
   try {
     setStatus("Loading pose model…");
-    detectorPromise ??= PoseDetector.create();
+    detectorPromise ??= PoseDetector.create(POSE_MODEL);
     detector = await detectorPromise;
   } catch (err) {
     detectorPromise = null;
@@ -867,7 +870,7 @@ exerciseSelect.addEventListener("change", () => {
   renderWeight();
   renderHistory();
   updatePlans();
-  tracker = new MotionTracker(exercise);
+  tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
   snapshots = null;
   lastDistance = noDistances();
   golden = loadGolden(exercise.name);

@@ -1,3 +1,4 @@
+import hashlib
 import math
 import os
 import shutil
@@ -20,10 +21,29 @@ from mediapipe.tasks.python.vision import (
 )
 
 MODEL_VARIANTS = {0: "lite", 1: "full", 2: "heavy"}
-MODEL_URL = (
-    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-    "pose_landmarker_{variant}/float16/latest/pose_landmarker_{variant}.task"
-)
+# The pose models, pinned: each is one exact file, checked against its SHA-256
+# before use, so the model can't change under the app. The same table as
+# web/src/poseModels.json (a test checks they agree). Full is vendored under
+# web/public/models: it is the "latest" file Google serves, which differs from
+# its only versioned one (float16/1), and the fixtures were recorded with it.
+# Lite and heavy use their versioned URLs, the same bytes as "latest".
+_MODEL_BASE = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+POSE_MODELS = {
+    "lite": {
+        "url": _MODEL_BASE + "pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+        "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+    },
+    "full": {
+        "url": "models/pose_landmarker_full.task",
+        "sha256": "4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad",
+    },
+    "heavy": {
+        "url": _MODEL_BASE + "pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task",
+        "sha256": "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b",
+    },
+}
+# Where a model whose url is a relative path is vendored.
+VENDORED_DIR = Path(__file__).resolve().parents[2] / "web" / "public"
 
 
 # mediapipe 1.0.1's macOS build aborts on the CPU delegate (a Metal helper
@@ -34,6 +54,25 @@ USE_GPU = sys.platform == "darwin"
 
 class ModelDownloadError(RuntimeError):
     pass
+
+
+class ModelHashError(RuntimeError):
+    """The model file isn't the pinned one."""
+
+
+def model_source(complexity=1):
+    """The model as recorded in PoseTrack `source`, as poseSource() in
+    web/src/poseModels.ts: e.g. "mediapipe-pose-full@4eaa5eb7a983"."""
+    variant = MODEL_VARIANTS[complexity]
+    return f"mediapipe-pose-{variant}@{POSE_MODELS[variant]['sha256'][:12]}"
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def joint_angle(p1, p2, p3):
@@ -58,15 +97,27 @@ def default_cache_dir():
 
 
 def ensure_model(complexity=1, cache_dir=None):
-    """Return the path to the pose model for `complexity` (0=lite, 1=full,
-    2=heavy), downloading it into `cache_dir` on first use."""
+    """Return the path to the pinned pose model for `complexity` (0=lite,
+    1=full, 2=heavy): the vendored file, or one downloaded into `cache_dir` on
+    first use. Raises ModelHashError if the file isn't the pinned one."""
     variant = MODEL_VARIANTS[complexity]
+    url, sha256 = POSE_MODELS[variant]["url"], POSE_MODELS[variant]["sha256"]
+    if not url.startswith(("https://", "http://")):
+        path = VENDORED_DIR / url
+        if not path.exists():
+            raise ModelDownloadError(f"vendored pose model {path} is missing")
+        if _sha256(path) != sha256:
+            raise ModelHashError(f"{path} is not the pinned {variant} model (SHA-256 {sha256})")
+        return path
+
     cache_dir = Path(cache_dir) if cache_dir else default_cache_dir()
     path = cache_dir / f"pose_landmarker_{variant}.task"
     if path.exists():
-        return path
+        if _sha256(path) == sha256:
+            return path
+        # Cached before pinning, or corrupted: fetch the pinned file instead.
+        path.unlink()
 
-    url = MODEL_URL.format(variant=variant)
     cache_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".task.part")
     try:
@@ -74,7 +125,10 @@ def ensure_model(complexity=1, cache_dir=None):
     except OSError as e:
         tmp_path.unlink(missing_ok=True)
         raise ModelDownloadError(f"could not download pose model from {url}: {e}") from e
-    # Rename only after a complete download so an interrupted one never leaves a corrupt model.
+    if _sha256(tmp_path) != sha256:
+        tmp_path.unlink()
+        raise ModelHashError(f"pose model downloaded from {url} is not the pinned one (SHA-256 {sha256})")
+    # Rename only after a complete, verified download so an interrupted one never leaves a corrupt model.
     tmp_path.replace(path)
     return path
 
@@ -82,6 +136,8 @@ def ensure_model(complexity=1, cache_dir=None):
 class poseDetector:
     def __init__(self, complexity=1, min_detection_confidence=0.5,
                  min_tracking_confidence=0.5, model_path=None):
+        # The model as recorded in PoseTrack `source`; unknown for a model file passed in.
+        self.source = "mediapipe-pose-custom" if model_path else model_source(complexity)
         model_path = model_path or ensure_model(complexity)
         options = PoseLandmarkerOptions(
             base_options=BaseOptions(
