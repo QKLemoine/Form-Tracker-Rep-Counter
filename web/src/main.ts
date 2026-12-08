@@ -51,7 +51,7 @@ const COUNTDOWN_MS = 5000;
 const GOLDEN_REPS = 3;
 /** Landmark recordings stop by themselves after this long. */
 const MAX_LANDMARK_RECORDING_MS = 60000;
-const SIDE_COLOR: Record<Side, string> = { left: "#6cb6ff", right: "#ffd166" };
+const SIDE_COLOR: Record<Side, string> = { left: "#8ab4f8", right: "#fdd663" };
 /** A "set" of fewer reps is more likely stray movement (walking to the phone) than training, so it isn't logged. */
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
@@ -117,7 +117,8 @@ const sideEls = (side: Side) => ({
   loss: $<HTMLSpanElement>(`#loss-${side}`),
   panel: document.querySelector<HTMLElement>(`.panel[data-side="${side}"]`)!,
   note: $<HTMLDivElement>(`#note-${side}`),
-  bar: $<HTMLDivElement>(`#bar-${side}`),
+  /** The ring arc around the rep count: the current rep's progress. */
+  bar: document.querySelector<SVGCircleElement>(`#bar-${side}`)!,
   all: document.querySelectorAll<HTMLElement>(`[data-side="${side}"]`),
 });
 const hud: Record<Side, ReturnType<typeof sideEls>> = { left: sideEls("left"), right: sideEls("right") };
@@ -414,16 +415,18 @@ function askRir(set: SetRecord): void {
   const row = document.createElement("div");
   row.className = "card rir-prompt";
   row.dataset.rirSide = set.side;
+  const head = document.createElement("div");
+  head.className = "rir-head";
   const label = document.createElement("p");
   label.className = "rir-question";
   const sideName = document.createElement("span");
   sideName.className = "side-name";
   sideName.dataset.side = set.side;
   sideName.textContent = `${capitalized(set.side)} set`;
-  label.append(sideName, " — reps left in reserve?");
+  label.textContent = "Reps left in reserve?";
   const choices = document.createElement("div");
   choices.className = "rir-choices";
-  row.append(label, choices);
+  row.append(head, label, choices);
   for (const rir of RIR_CHOICES) {
     const button = document.createElement("button");
     button.type = "button";
@@ -438,10 +441,10 @@ function askRir(set: SetRecord): void {
   }
   const skip = document.createElement("button");
   skip.type = "button";
-  skip.className = "skip";
+  skip.className = "quiet skip";
   skip.textContent = "Skip";
   skip.addEventListener("click", () => row.remove());
-  choices.append(skip);
+  head.append(sideName, skip);
   rirPrompts.append(row);
 }
 
@@ -699,6 +702,9 @@ function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
   }
 }
 
+/** A camera tool's label, beside its icon. */
+const toolLabel = (button: HTMLButtonElement) => button.querySelector<HTMLElement>(".tool-label")!;
+
 function renderHud(): void {
   let anyStop = false;
   for (const side of SIDES) {
@@ -707,7 +713,9 @@ function renderHud(): void {
     const distance = lastDistance[side][scorer];
     els.reps.textContent = String(snap?.count ?? 0);
     // A hidden side keeps its last value instead of dropping to zero.
-    els.bar.style.width = `${snap?.percent ?? 0}%`;
+    const percent = Math.max(0, Math.min(100, snap?.percent ?? 0));
+    els.bar.style.strokeDasharray = `${percent} 100`;
+    els.bar.classList.toggle("empty", percent <= 0);
     els.bar.classList.toggle("peaked", snap?.phase === "peaked");
     els.match.textContent = distance === null ? "–" : `${percentFor(scorer, distance)}%`;
     els.match.dataset.distance = distance === null ? "" : distance.toFixed(3);
@@ -729,9 +737,9 @@ function renderHud(): void {
   }
   stage.classList.toggle("stop", anyStop);
   endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set);
-  calibrateButton.textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
+  toolLabel(calibrateButton).textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
   calibrateButton.classList.toggle("active", session?.kind === "calibrate");
-  recordButton.textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
+  toolLabel(recordButton).textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
   recordButton.classList.toggle("active", session?.kind === "golden");
   if (detector) {
     calibrateButton.disabled = session?.kind === "golden";
