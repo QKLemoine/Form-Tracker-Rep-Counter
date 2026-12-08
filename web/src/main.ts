@@ -8,8 +8,14 @@ import { matchPercent, mostTypicalRep, repDistance, torsoSwing } from "./formSco
 import { PoseDetector, type Pose } from "./pose";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
+import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, frontier, plan, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { buildSideModel, loadPlanSettings, savePlanSettings, type PlanSettings, type SideModel } from "./model/trainingModel";
+import { describePrescription, forecastChart, frontierChart } from "./planView";
+import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
 import { MotionTracker, type SideSnapshot } from "./tracking";
+import { repVelocity, type RepVelocity } from "./velocity";
 
 /** Time to step back from the phone before recording or calibrating starts. */
 const COUNTDOWN_MS = 5000;
@@ -18,6 +24,10 @@ const GOLDEN_REPS = 3;
 /** Landmark recordings stop by themselves after this long. */
 const MAX_LANDMARK_RECORDING_MS = 60000;
 const SIDE_COLOR: Record<Side, string> = { left: "#6cb6ff", right: "#ffd166" };
+/** A "set" of fewer reps is more likely stray movement (walking to the phone) than training, so it isn't logged. */
+const MIN_SET_REPS = 2;
+/** Training days shown in the History panel. */
+const HISTORY_DAYS = 14;
 /** The pose model PoseDetector loads by default, as recorded in PoseTrack headers. */
 const POSE_SOURCE = "mediapipe-pose-full";
 
@@ -44,9 +54,28 @@ const debugPanel = $<HTMLElement>("#debug");
 const debugText = $<HTMLPreElement>("#debug-text");
 const landmarksButton = $<HTMLButtonElement>("#record-landmarks");
 const resetCalibrationButton = $<HTMLButtonElement>("#reset-calibration");
+const weightInput = $<HTMLInputElement>("#weight");
+const weightUnitSelect = $<HTMLSelectElement>("#weight-unit");
+const endSetButton = $<HTMLButtonElement>("#end-set");
+const historyToggle = $<HTMLButtonElement>("#history-toggle");
+const historyPanel = $<HTMLElement>("#history");
+const historyList = $<HTMLOListElement>("#history-list");
+const exportHistoryButton = $<HTMLButtonElement>("#export-history");
+const importHistoryButton = $<HTMLButtonElement>("#import-history");
+const importFileInput = $<HTMLInputElement>("#import-file");
+const planToggle = $<HTMLButtonElement>("#plan-toggle");
+const planPanel = $<HTMLElement>("#plan");
+const thresholdInput = $<HTMLInputElement>("#threshold");
+const thresholdValue = $<HTMLElement>("#threshold-value");
+const weekdayList = $<HTMLDivElement>("#weekdays");
+const planSides = $<HTMLDivElement>("#plan-sides");
+const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
 const sideEls = (side: Side) => ({
   reps: $<HTMLSpanElement>(`#reps-${side}`),
   match: $<HTMLSpanElement>(`#match-${side}`),
+  velocity: $<HTMLSpanElement>(`#velocity-${side}`),
+  loss: $<HTMLSpanElement>(`#loss-${side}`),
+  panel: document.querySelector<HTMLElement>(`.panel[data-side="${side}"]`)!,
   note: $<HTMLDivElement>(`#note-${side}`),
   bar: $<HTMLDivElement>(`#bar-${side}`),
   all: document.querySelectorAll<HTMLElement>(`[data-side="${side}"]`),
@@ -88,6 +117,28 @@ let notice: { text: string; until: number } | null = null;
 let landmarkRecording: { startedAt: number; frames: RecordedFrame[] } | null = null;
 let frameIntervalMs = 0;
 let lastFrameAt = 0;
+
+/** Each side's sets, timed on the wall clock so logged sets carry real dates. */
+const newSetTrackers = (): Record<Side, SetTracker> => ({ left: new SetTracker("left"), right: new SetTracker("right") });
+let setTrackers = newSetTrackers();
+/** Each side's last rep's velocity, and where its set stands. Cleared when the set ends. */
+let lastVelocity: Record<Side, RepVelocity | null> = { left: null, right: null };
+let lastRepUpdate: Record<Side, RepUpdate | null> = { left: null, right: null };
+/** The weight entered for the current exercise, in kg, and the unit it is shown in. */
+let loadPreference: LoadPreference = loadLoadPreference(exercise.name);
+
+/** Fatigue limit and training days the planner works to. */
+let planSettings: PlanSettings = loadPlanSettings();
+/** Fatigue limits the trade-off curve is drawn over. */
+const FRONTIER_THRESHOLDS = [0.05, 0.075, 0.1, 0.125, 0.15, 0.175, 0.2, 0.225, 0.25, 0.275, 0.3];
+interface SidePlan {
+  side: Side;
+  model: SideModel;
+  plan: Plan;
+  frontier: FrontierPoint[];
+}
+/** Each side's current plan, for sides with logged sets. */
+let sidePlans: SidePlan[] = [];
 
 // Back camera by default: a propped-up phone filming side-on is the main use case.
 let facingMode: "environment" | "user" = "environment";
@@ -254,11 +305,160 @@ function reportCalibration(side: Side, snaps: Record<Side, SideSnapshot>): void 
   }
 }
 
+const percentText = (fraction: number) => `${Math.round(fraction * 100)}%`;
+
+/** Log a finished set, if it has enough reps to be training rather than stray movement. */
+function logSet(set: SetRecord | null): void {
+  if (!set) return;
+  lastRepUpdate[set.side] = null;
+  lastVelocity[set.side] = null;
+  if (set.reps.length < MIN_SET_REPS) return;
+  const added = addSets(exercise.name, [set]);
+  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  renderHistory();
+  updatePlans();
+}
+
+const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+
+/** The calendar date of a plan's next session. */
+const nextSessionDate = (p: SidePlan) => (p.plan.next ? addDays(p.model.startDate, p.plan.next.dayOffset) : null);
+
+/**
+ * Rebuild each side's model from the log and re-plan. A side whose next planned session is today
+ * stops its sets at the planned cutoff; otherwise, training off-plan, at the default.
+ */
+function updatePlans(): void {
+  const sets = loadHistory(exercise.name);
+  const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
+  const now = new Date();
+  sidePlans = [];
+  for (const side of SIDES) {
+    const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
+    const today = sameDay(model.startDate, now);
+    if (model.sessions > 0) {
+      const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
+      const entry = { side, model, plan: plan(input, config), frontier: frontier(input, FRONTIER_THRESHOLDS, config) };
+      sidePlans.push(entry);
+      const date = nextSessionDate(entry);
+      setTrackers[side].cutoff = today && date && sameDay(date, now) ? entry.plan.next!.prescription.cutoff : DEFAULT_SET_CONFIG.defaultCutoff;
+    } else {
+      setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
+    }
+  }
+  renderPlan();
+}
+
+const upperFirst = (text: string) => text[0].toUpperCase() + text.slice(1);
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const describeDate = (date: Date) =>
+  sameDay(date, new Date()) ? "today" : sameDay(date, addDays(new Date(), 1)) ? "tomorrow" : date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
+/** Relative width of a 95% interval, as a percentage of the estimate. */
+/**
+ * What one session costs, in plain words: the model's fatigue gain times the dose of the next
+ * prescribed session, with its 95% interval. While the interval still includes zero the model
+ * has not yet seen enough to say.
+ */
+function sessionCost(entry: SidePlan): string {
+  const { kD } = entry.model.model.parameters();
+  const dose = prescriptionDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION).fatigue;
+  const mean = kD.mean * dose;
+  const half = 1.96 * kD.sd * dose;
+  return mean - half > 0 ? `a session like this slows you by about ${Math.round(mean)} ± ${Math.round(half)}°/s at first` : "how much a session tires you is not clear yet";
+}
+
+/** The chance of going over the fatigue limit in the next two weeks, in plain words. */
+function describeRisk(risk: number): string {
+  if (!Number.isFinite(risk)) return "the chance of going over your limit could not be worked out";
+  if (risk < 0.01) return "under 1% chance of going over your limit in the next 2 weeks";
+  return `about ${Math.round(risk * 100)}% chance of going over your limit on some day in the next 2 weeks`;
+}
+
+function renderPlan(): void {
+  thresholdInput.value = String(Math.round(planSettings.threshold * 100));
+  thresholdValue.textContent = `${Math.round(planSettings.threshold * 100)}%`;
+  priorSessionsInput.value = String(Math.min(4, planSettings.priorSessionsPerWeek[exercise.name] ?? 0));
+  weekdayList.replaceChildren(
+    ...WEEKDAY_NAMES.map((name, day) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.setAttribute("aria-pressed", String(planSettings.weekdays.includes(day)));
+      button.addEventListener("click", () => {
+        const weekdays = planSettings.weekdays.includes(day) ? planSettings.weekdays.filter((d) => d !== day) : [...planSettings.weekdays, day].sort();
+        planSettings = { ...planSettings, weekdays };
+        savePlanSettings(planSettings);
+        updatePlans();
+      });
+      return button;
+    }),
+  );
+  if (planPanel.hidden) return;
+  if (sidePlans.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "meta";
+    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`;
+    planSides.replaceChildren(empty);
+    return;
+  }
+  planSides.replaceChildren(
+    ...sidePlans.map((entry) => {
+      const { side, model, plan: p } = entry;
+      const card = document.createElement("article");
+      card.className = "plan-card";
+      card.dataset.side = side;
+      const heading = document.createElement("h2");
+      heading.textContent = `${capitalized(side)} arm`;
+      const next = document.createElement("div");
+      next.className = "next";
+      const date = nextSessionDate(entry);
+      next.textContent =
+        planSettings.weekdays.length === 0
+          ? "Pick at least one day you can train."
+          : !p.next || !date
+            ? "Rest: fatigue is predicted to stay over your limit for the next two weeks."
+            : `${upperFirst(describeDate(date))}: ${describePrescription(p.next.prescription)}`;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = p.learning
+        ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
+        : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
+      const legend = document.createElement("div");
+      legend.className = "legend";
+      legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
+      const forecast = document.createElement("div");
+      forecast.innerHTML = forecastChart(p);
+      const curve = document.createElement("div");
+      const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
+      curve.innerHTML = curveSvg ? `<div class="meta">Best predicted adaptation at each fatigue limit</div>${curveSvg}` : "";
+      card.append(heading, next, meta, legend, forecast, curve);
+      return card;
+    }),
+  );
+}
+
+function endSets(): void {
+  for (const side of SIDES) logSet(setTrackers[side].end());
+}
+
+/** Measure a completed rep's velocity and add it to its side's set. */
+function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]>, snap: SideSnapshot): void {
+  const velocity = repVelocity(rep, exercise, side, snap.range);
+  if (!velocity) return;
+  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
+  logSet(update.ended);
+  lastVelocity[side] = velocity;
+  lastRepUpdate[side] = update;
+}
+
 function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
+  for (const side of SIDES) logSet(setTrackers[side].tick(Date.now()));
   for (const side of SIDES) {
     reportCalibration(side, snaps);
     const rep = snaps[side].completedRep;
     if (!rep) continue;
+    trackVelocity(side, rep, snaps[side]);
     if (session?.kind === "golden" && session.armed) {
       if (torsoSwing(rep.map((s) => s.position)) > DEFAULT_CALIBRATION_CONFIG.maxTorsoSwingDegrees) {
         showNotice(`${capitalized(side)} rep not used for the golden rep: body swing`);
@@ -303,9 +503,24 @@ function renderHud(): void {
     els.match.textContent = distance === null ? "–" : `${percentFor(scorer, distance)}%`;
     els.match.dataset.distance = distance === null ? "" : distance.toFixed(3);
     const progress = snap?.calibrationProgress;
-    els.note.textContent = !snap ? "" : !snap.visible ? "not visible" : progress ? `calibrating ${progress.reps}/${progress.needed}` : "";
+    const velocity = lastVelocity[side];
+    const update = lastRepUpdate[side];
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : "–";
+    els.loss.textContent = update ? percentText(update.velocityLoss) : "–";
+    const stop = update?.stop ?? false;
+    els.panel.classList.toggle("stop", stop);
+    els.note.textContent = !snap
+      ? ""
+      : !snap.visible
+        ? "not visible"
+        : stop
+          ? `Stop set: ${percentText(update!.velocityLoss)} slower`
+          : progress
+            ? `calibrating ${progress.reps}/${progress.needed}`
+            : "";
     els.all.forEach((el) => el.classList.toggle("hidden-side", !snap?.visible));
   }
+  endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set);
   calibrateButton.textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
   calibrateButton.classList.toggle("active", session?.kind === "calibrate");
   recordButton.textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
@@ -363,6 +578,14 @@ function renderDebug(): void {
       `  range  ${describeRange(snap.range)} ${snap.calibrated ? "(calibrated)" : "(default)"}${snap.calibrationProgress ? ` learning ${snap.calibrationProgress.reps}/${snap.calibrationProgress.needed}` : ""}   bar ${n(snap.percent)}%`,
       `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}`,
     );
+    const v = lastVelocity[side];
+    if (v) {
+      lines.push(
+        `  velocity  mean ${n(v.meanConcentricVelocity)}°/s   peak ${n(v.peakConcentricVelocity)}°/s   ${n(v.romDegrees)}° in ${n(v.concentricMs)} ms`,
+        `            hold ${n(v.topHoldMs)} ms   lower ${n(v.eccentricMs)} ms   ${v.distalSpeed === null ? "" : `${exercise.name === "squat" ? "ankle" : "wrist"} ${n(v.distalSpeed, 2)} m/s (est.)`}`,
+        `  set       ${setTrackers[side].set?.reps.length ?? 0} reps   loss ${lastRepUpdate[side] ? percentText(lastRepUpdate[side]!.velocityLoss) : "–"}   cutoff ${percentText(setTrackers[side].cutoff)}`,
+      );
+    }
   }
   debugText.textContent = lines.join("\n");
 }
@@ -381,13 +604,64 @@ function saveLandmarkRecording(): void {
     frames: landmarkRecording.frames,
   };
   landmarkRecording = null;
-  const url = URL.createObjectURL(new Blob([JSON.stringify(recording)], { type: "application/json" }));
+  downloadJson(recording, `landmarks-${exercise.name}-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+  showNotice(`Saved ${recording.frames.length} frames of landmarks`);
+}
+
+const toUnit = (kg: number) => (loadPreference.unit === "lb" ? kg / KG_PER_LB : kg);
+const formatWeight = (kg: number | null) => (kg === null ? "no weight" : `${Number(toUnit(kg).toFixed(1))} ${loadPreference.unit}`);
+
+/** Show the stored weight in the chosen unit. */
+function renderWeight(): void {
+  weightUnitSelect.value = loadPreference.unit;
+  weightInput.value = loadPreference.kg === null ? "" : String(Number(toUnit(loadPreference.kg).toFixed(1)));
+}
+
+function readWeight(): void {
+  const value = weightInput.valueAsNumber;
+  const kg = Number.isFinite(value) && value > 0 ? (loadPreference.unit === "lb" ? value * KG_PER_LB : value) : null;
+  loadPreference = { ...loadPreference, kg };
+  saveLoadPreference(exercise.name, loadPreference);
+}
+
+/** The most recent training days, newest first. */
+function renderHistory(): void {
+  if (historyPanel.hidden) return;
+  const days = trainingDays(loadHistory(exercise.name)).slice(-HISTORY_DAYS).reverse();
+  historyList.replaceChildren();
+  if (days.length === 0) {
+    const empty = document.createElement("li");
+    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet.`;
+    historyList.append(empty);
+    return;
+  }
+  for (const { day, sets } of days) {
+    const item = document.createElement("li");
+    const heading = document.createElement("div");
+    heading.className = "day";
+    heading.textContent = day;
+    item.append(heading);
+    for (const set of sets) {
+      const line = document.createElement("div");
+      line.className = "set";
+      const side = document.createElement("span");
+      side.dataset.side = set.side;
+      side.textContent = capitalized(set.side);
+      const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
+      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}`);
+      item.append(line);
+    }
+    historyList.append(item);
+  }
+}
+
+function downloadJson(data: unknown, filename: string): void {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `landmarks-${exercise.name}-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  showNotice(`Saved ${recording.frames.length} frames of landmarks`);
 }
 
 /** Runs once per new camera frame. */
@@ -454,8 +728,63 @@ debugToggle.addEventListener("click", () => {
   debugToggle.setAttribute("aria-expanded", String(!debugPanel.hidden));
   renderDebug();
 });
+weightInput.addEventListener("change", readWeight);
+weightUnitSelect.addEventListener("change", () => {
+  loadPreference = { ...loadPreference, unit: weightUnitSelect.value === "lb" ? "lb" : "kg" };
+  saveLoadPreference(exercise.name, loadPreference);
+  renderWeight();
+  renderHistory();
+});
+endSetButton.addEventListener("click", () => {
+  endSets();
+  renderHud();
+});
+planToggle.addEventListener("click", () => {
+  planPanel.hidden = !planPanel.hidden;
+  planToggle.setAttribute("aria-expanded", String(!planPanel.hidden));
+  renderPlan();
+});
+thresholdInput.addEventListener("input", () => {
+  thresholdValue.textContent = `${thresholdInput.value}%`;
+});
+thresholdInput.addEventListener("change", () => {
+  planSettings = { ...planSettings, threshold: Number(thresholdInput.value) / 100 };
+  savePlanSettings(planSettings);
+  updatePlans();
+});
+priorSessionsInput.addEventListener("change", () => {
+  planSettings = { ...planSettings, priorSessionsPerWeek: { ...planSettings.priorSessionsPerWeek, [exercise.name]: Number(priorSessionsInput.value) } };
+  savePlanSettings(planSettings);
+  updatePlans();
+});
+historyToggle.addEventListener("click", () => {
+  historyPanel.hidden = !historyPanel.hidden;
+  historyToggle.setAttribute("aria-expanded", String(!historyPanel.hidden));
+  renderHistory();
+});
+exportHistoryButton.addEventListener("click", () => {
+  downloadJson(exportHistory(Object.keys(EXERCISES)), `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
+});
+importHistoryButton.addEventListener("click", () => importFileInput.click());
+importFileInput.addEventListener("change", async () => {
+  const file = importFileInput.files?.[0];
+  importFileInput.value = "";
+  if (!file) return;
+  const added = importHistory(await file.text(), Object.keys(EXERCISES));
+  const total = added ? Object.values(added).reduce((sum, n) => sum + n, 0) : 0;
+  setStatus(added ? `Imported ${total} new set${total === 1 ? "" : "s"}` : "That file is not a Form Trainer history export; nothing was changed.", !added);
+  renderHistory();
+  updatePlans();
+});
 exerciseSelect.addEventListener("change", () => {
+  // Sets in progress belong to the exercise they were done for.
+  endSets();
+  setTrackers = newSetTrackers();
   exercise = EXERCISES[exerciseSelect.value];
+  loadPreference = loadLoadPreference(exercise.name);
+  renderWeight();
+  renderHistory();
+  updatePlans();
   tracker = new MotionTracker(exercise);
   snapshots = null;
   lastDistance = noDistances();
@@ -464,5 +793,9 @@ exerciseSelect.addEventListener("change", () => {
   session = null;
   renderHud();
 });
+// A set still open when the page goes away is logged rather than lost.
+window.addEventListener("pagehide", endSets);
+renderWeight();
+updatePlans();
 video.addEventListener("loadedmetadata", fitStage);
 window.addEventListener("resize", fitStage);

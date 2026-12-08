@@ -1,0 +1,138 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SetRecord } from "../sets";
+import { DEFAULT_PLAN_SETTINGS, LEARNING_SESSIONS, buildSideModel, loadPlanSettings, loadVelocitySlope, modelDays, savePlanSettings } from "./trainingModel";
+
+/** A set on a given local date and hour, with reps slowing from `speed` by `drop` deg/s per rep. */
+function set(date: Date, speed: number, load: number | null, reps = 8, drop = 3, side: "left" | "right" = "right"): SetRecord {
+  const t = date.getTime();
+  return {
+    side,
+    startedAt: t,
+    endedAt: t + reps * 3000,
+    load,
+    reps: Array.from({ length: reps }, (_, i) => ({ t: t + i * 3000, velocity: speed - drop * i, concentricMs: 800, romDegrees: 60 })),
+    velocityLoss: (drop * (reps - 1)) / speed,
+  };
+}
+const day = (n: number, hour = 18) => new Date(2026, 10, 2 + n, hour);
+
+describe("loadVelocitySlope", () => {
+  it("fits slower speed at heavier weights", () => {
+    const slope = loadVelocitySlope([set(day(0), 120, 10), set(day(1), 100, 14), set(day(2), 80, 18)]);
+    expect(slope).toBeCloseTo(-5);
+  });
+
+  it("uses the spread of weights within days, so getting stronger does not flatten it", () => {
+    // Both days: warm-up 4 kg lighter and 20 deg/s faster. The later day is fitter at every weight.
+    const sets = [set(day(0, 18), 130, 8), set(day(0, 19), 110, 12), set(day(20, 18), 140, 12), set(day(20, 19), 120, 16)];
+    expect(loadVelocitySlope(sets)).toBeCloseTo(-5);
+    // Pooled across days, the same points would give a slope of -1.25.
+  });
+
+  it("needs two different weights and a falling fit", () => {
+    expect(loadVelocitySlope([set(day(0), 120, 10), set(day(1), 110, 10)])).toBeNull();
+    expect(loadVelocitySlope([set(day(0), 100, 10), set(day(1), 120, 14)])).toBeNull();
+    expect(loadVelocitySlope([set(day(0), 100, null)])).toBeNull();
+  });
+});
+
+describe("modelDays", () => {
+  it("makes one day per training day for the side, measured by its first set", () => {
+    const sets = [set(day(0), 110, 12), set(day(0, 19), 90, 12), set(day(2), 105, 12), set(day(2), 300, 12, 8, 3, "left")];
+    const days = modelDays(sets, "right");
+    expect(days.map((d) => d.day)).toEqual(["2026-11-02", "2026-11-04"]);
+    expect(days[0].readiness).toBe(110);
+    // Two sets count for more than one.
+    expect(days[0].dose.fatigue).toBeGreaterThan(days[1].dose.fatigue * 1.5);
+    expect(days[0].dose.stimulus).toBeGreaterThan(days[1].dose.stimulus * 1.5);
+  });
+
+  it("corrects a heavier day's speed to the reference weight", () => {
+    // The median weight is 12; a 16 kg day reads 20 deg/s slower at a slope of -5 per kg.
+    const sets = [set(day(0), 110, 12), set(day(1), 110, 12), set(day(2), 90, 16), set(day(3), 120, 10)];
+    const days = modelDays(sets, "right");
+    expect(days[2].readiness).toBeCloseTo(90 + 5 * 4, 0);
+  });
+
+  it("measures readiness on the first working set, not a warm-up", () => {
+    const days = modelDays([set(day(0, 18), 160, 6, 3), set(day(0, 19), 110, 12), set(day(1), 108, 12)], "right");
+    expect(days[0].readiness).toBe(110);
+    // The warm-up still adds to the day's doses.
+    expect(days[0].dose.fatigue).toBeGreaterThan(days[1].dose.fatigue);
+  });
+
+  it("trusts an uncorrected off-weight day less", () => {
+    const days = modelDays([set(day(0), 110, 12), set(day(1), 110, 12), set(day(2), 110, 14)], "right");
+    // Two weights but no falling slope: the 14 kg day can't be corrected.
+    expect(days[2].R).toBeGreaterThan(days[0].R * 3);
+  });
+});
+
+describe("modelDays slope window", () => {
+  it("forgets weights older than 8 weeks when correcting a day", () => {
+    const sets = [set(day(0), 110, 12), set(day(1), 90, 16), set(day(2), 110, 12), set(day(80), 90, 16)];
+    const days = modelDays(sets, "right");
+    // Day 1 is corrected with the slope from days 0-1; day 80 has no other weight within 8 weeks.
+    expect(days[1].readiness).toBeCloseTo(90 + 5 * 2);
+    expect(days[3].readiness).toBe(90);
+    expect(days[3].R).toBeCloseTo(days[1].R * 4);
+  });
+});
+
+describe("buildSideModel", () => {
+  it("starts from priors, learning, with no log", () => {
+    const result = buildSideModel([], "right", day(0));
+    expect(result.learning).toBe(true);
+    expect(result.sessions).toBe(0);
+    expect(result.model.day).toBe(0);
+  });
+
+  it("replays every calendar day up to today and scales its priors to the user's speed", () => {
+    const sets = [0, 2, 4, 7, 9, 11, 14].map((n) => set(day(n), 100, 10));
+    const result = buildSideModel(sets, "right", day(16, 9));
+    expect(result.model.day).toBe(16);
+    expect(result.startDate.getDate()).toBe(day(16).getDate());
+    expect(result.sessions).toBe(7);
+    expect(result.learning).toBe(7 < LEARNING_SESSIONS);
+    expect(result.recentWeeklyDose).toBeGreaterThan(0);
+    const p0 = result.model.parameters().p0;
+    expect(p0.lower).toBeLessThan(100);
+    expect(p0.upper).toBeGreaterThan(90);
+  });
+
+  it("starts a user who already trained with adaptation and fatigue, and more doubt about them", () => {
+    const sets = [0, 2, 4].map((n) => set(day(n), 100, 10));
+    const fresh = buildSideModel(sets, "right", day(5, 9));
+    const trained = buildSideModel(sets, "right", day(5, 9), 3);
+    expect(trained.model.parameters().A.mean).toBeGreaterThan(fresh.model.parameters().A.mean + 50);
+    expect(trained.model.parameters().D.mean).toBeGreaterThan(fresh.model.parameters().D.mean);
+    expect(trained.model.parameters().A.sd).toBeGreaterThan(fresh.model.parameters().A.sd);
+    expect(buildSideModel(sets, "right", day(5, 9), 0).model.snapshot()).toEqual(fresh.model.snapshot());
+  });
+
+  it("plans from tomorrow once today's training is in", () => {
+    const result = buildSideModel([set(day(0), 100, 10), set(day(3), 100, 10)], "right", day(3, 21));
+    expect(result.model.day).toBe(4);
+    expect(result.startDate.getDate()).toBe(day(4).getDate());
+  });
+});
+
+describe("plan settings", () => {
+  beforeEach(() => {
+    const items = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("round-trips and falls back to defaults", () => {
+    expect(loadPlanSettings()).toEqual(DEFAULT_PLAN_SETTINGS);
+    const saved = { threshold: 0.2, weekdays: [2, 4, 6], priorSessionsPerWeek: { bicep_curl: 3 } };
+    savePlanSettings(saved);
+    expect(loadPlanSettings()).toEqual(saved);
+    // Settings saved before the preload existed still load.
+    localStorage.setItem("form-trainer:plan:v1", JSON.stringify({ threshold: 0.2, weekdays: [2], priorSessionsPerWeek: { squat: 9 } }));
+    expect(loadPlanSettings()).toEqual({ threshold: 0.2, weekdays: [2], priorSessionsPerWeek: {} });
+    localStorage.setItem("form-trainer:plan:v1", JSON.stringify({ threshold: 3, weekdays: [1] }));
+    expect(loadPlanSettings()).toEqual(DEFAULT_PLAN_SETTINGS);
+  });
+});
