@@ -394,9 +394,13 @@ function learningSchedule(config: PlannerConfig, startWeekday: number): Candidat
 
 /** Evaluate every candidate and choose. Pure: the model is not changed. */
 export function plan(input: PlanInput, config: PlannerConfig = DEFAULT_PLANNER_CONFIG): Plan {
-  const limit = fatigueLimit(input.model, config.fatigueThreshold);
   // While learning, the plan is fixed, so only all-rest (for the leftover-fatigue check) is needed.
-  const rollouts = input.learning ? [rollout(input.model, candidateSchedules(config, input.startWeekday)[0], config)] : rolloutAll(input, config);
+  return planFrom(input.learning ? [rollout(input.model, candidateSchedules(config, input.startWeekday)[0], config)] : rolloutAll(input, config), input, config);
+}
+
+/** `plan` from candidates already rolled forward (all-rest first). */
+function planFrom(rollouts: readonly Rollout[], input: PlanInput, config: PlannerConfig): Plan {
+  const limit = fatigueLimit(input.model, config.fatigueThreshold);
   const evaluations = judgeAll(rollouts, input, config, limit);
   const rest = evaluations[0];
   const restBound = rest.forecast[0] ? rest.forecast[0].fatigue.mean + config.z * rest.forecast[0].fatigue.sd : -Infinity;
@@ -432,9 +436,21 @@ export interface FrontierPoint {
  * slider. Candidates are simulated once and re-checked against each threshold.
  */
 export function frontier(input: PlanInput, thresholds: readonly number[], config: PlannerConfig = DEFAULT_PLANNER_CONFIG): FrontierPoint[] {
-  const rollouts = rolloutAll(input, config);
+  return frontierFrom(rolloutAll(input, config), input, thresholds, config);
+}
+
+function frontierFrom(rollouts: readonly Rollout[], input: PlanInput, thresholds: readonly number[], config: PlannerConfig): FrontierPoint[] {
   return thresholds.map((threshold) => {
     const best = choose(judgeAll(rollouts, input, config, fatigueLimit(input.model, threshold)).filter((e) => e.candidate.sessionsPerWeek > 0));
     return { threshold, objective: best?.objective ?? null, label: best?.candidate.label ?? null };
   });
+}
+
+/**
+ * `plan` and `frontier` together, rolling every candidate forward once for both: the rollouts are
+ * most of the work, and neither depends on the fatigue limit.
+ */
+export function planAndFrontier(input: PlanInput, thresholds: readonly number[], config: PlannerConfig = DEFAULT_PLANNER_CONFIG): { plan: Plan; frontier: FrontierPoint[] } {
+  const rollouts = rolloutAll(input, config);
+  return { plan: planFrom(input.learning ? rollouts.slice(0, 1) : rollouts, input, config), frontier: frontierFrom(rollouts, input, thresholds, config) };
 }

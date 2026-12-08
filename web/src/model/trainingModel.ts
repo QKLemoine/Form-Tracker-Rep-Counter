@@ -94,7 +94,11 @@ const parseDay = (day: string) => {
   const [y, m, d] = day.split("-").map(Number);
   return new Date(y, m - 1, d);
 };
-const daysBetween = (a: string, b: string) => Math.round((parseDay(b).getTime() - parseDay(a).getTime()) / 864e5);
+/** Days since 1970 of a local calendar day, so two days' difference is the days between them. */
+const dayNumber = (day: string) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return Date.UTC(y, m - 1, d) / 864e5;
+};
 
 /** One side's log as training days, oldest first. */
 export function modelDays(sets: readonly SetRecord[], side: SetRecord["side"]): ModelDay[] {
@@ -104,10 +108,13 @@ export function modelDays(sets: readonly SetRecord[], side: SetRecord["side"]): 
   for (const set of own) byDay.set(dayKey(set.startedAt), [...(byDay.get(dayKey(set.startedAt)) ?? []), set]);
   const days = [...byDay].map(([day, daySets]) => {
     const working = firstWorkingIndex(daySets);
-    return { day, daySets, first: daySets[working], fresh: daySets.slice(0, working + 1) };
+    return { day, dayNumber: dayNumber(day), daySets, first: daySets[working], fresh: daySets.slice(0, working + 1) };
   });
-  return days.map(({ day, daySets, first }) => {
-    const window = days.filter((d) => d.day <= day && daysBetween(d.day, day) < SLOPE_WINDOW_DAYS).flatMap((d) => d.fresh);
+  // Days are oldest first, so each day's slope window starts at or after the previous day's.
+  let windowStart = 0;
+  return days.map(({ day, dayNumber: today, daySets, first }, i) => {
+    while (today - days[windowStart].dayNumber >= SLOPE_WINDOW_DAYS) windowStart += 1;
+    const window = days.slice(windowStart, i + 1).flatMap((d) => d.fresh);
     const slope = loadVelocitySlope(window);
     const speed = baselineVelocity(first.reps)!;
     const offRef = first.load !== null && reference !== null && first.load !== reference;

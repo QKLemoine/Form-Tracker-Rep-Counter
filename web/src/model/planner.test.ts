@@ -7,6 +7,7 @@ import {
   candidateSchedules,
   frontier,
   plan,
+  planAndFrontier,
   prescriptionDose,
   spreadWeekdays,
   type PlannerConfig,
@@ -184,6 +185,33 @@ describe("plan", () => {
     // The frontier agrees with plan() at the same threshold.
     const at = plan(input, withDefaults({ fatigueThreshold: 0.16 }));
     expect(points[3].objective).toBeCloseTo(at.best.objective, 6);
+  });
+});
+
+describe("planAndFrontier", () => {
+  const truth = sampleTrueParams(new Rng(1), { p0: 200, kA: 0.15, kD: 0.8 });
+  const model = trainedModel(truth);
+  const input = { model, startWeekday: 0, recentWeeklyDose: 3 * prescriptionDose(LEARNING_PRESCRIPTION).fatigue, learning: false };
+  const thresholds = [0.05, 0.075, 0.1, 0.125, 0.15, 0.175, 0.2, 0.225, 0.25, 0.275, 0.3];
+
+  it("gives what plan and frontier give separately, while learning too", () => {
+    for (const learning of [false, true]) {
+      const both = planAndFrontier({ ...input, learning }, thresholds);
+      expect(both.plan).toEqual(plan({ ...input, learning }));
+      expect(both.frontier).toEqual(frontier({ ...input, learning }, thresholds));
+    }
+  });
+
+  // The audit (A-13) measured plan and frontier at 60-85 ms together, each rolling every candidate
+  // forward. Sharing the rollouts brings both under 40 ms on a desktop at the default weekdays.
+  it("plans and draws the trade-off curve within 40 ms", () => {
+    planAndFrontier(input, thresholds);
+    const times = [0, 1, 2].map(() => {
+      const start = performance.now();
+      planAndFrontier(input, thresholds);
+      return performance.now() - start;
+    });
+    expect(Math.min(...times)).toBeLessThanOrEqual(40);
   });
 });
 

@@ -9,7 +9,7 @@ import { PoseDetector, type Pose } from "./pose";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, frontier, plan, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
 import {
   buildSideModel,
   loadPlanSettings,
@@ -331,7 +331,25 @@ function logSet(set: SetRecord | null): void {
   const added = addSets(exercise.name, [set]);
   showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
   renderHistory();
-  updatePlans();
+  schedulePlans();
+}
+
+let plansScheduled = false;
+/**
+ * Re-plan once the page is idle rather than now: a set is logged from inside the camera's frame
+ * callback, and rebuilding the models and planning takes tens of milliseconds, which would stall
+ * frames just as the user is moving. Several sets ending together re-plan once. The next set
+ * cannot start before the set gap has passed, so its cutoff is ready in time.
+ */
+function schedulePlans(): void {
+  if (plansScheduled) return;
+  plansScheduled = true;
+  const run = () => {
+    plansScheduled = false;
+    updatePlans();
+  };
+  if ("requestIdleCallback" in window) requestIdleCallback(run, { timeout: 1000 });
+  else setTimeout(run, 0);
 }
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -355,12 +373,12 @@ function updatePlans(): void {
     const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
     if (model.sessions > 0) {
       const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
-      const sidePlan = plan(input, config);
+      const { plan: sidePlan, frontier: curve } = planAndFrontier(input, FRONTIER_THRESHOLDS, config);
       const setsToday = sets.filter((s) => s.side === side && sameDay(new Date(s.startedAt), now)).length;
       const today = todaysSession(loadTodaySession(exercise.name, side), model, sidePlan, setsToday, now);
       // Until the first set is in, today's session follows the plan (and any change of settings).
       if (setsToday === 0) saveTodaySession(exercise.name, side, today);
-      sidePlans.push({ side, model, plan: sidePlan, frontier: frontier(input, FRONTIER_THRESHOLDS, config), today, setsToday });
+      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, today, setsToday });
       setTrackers[side].cutoff = sessionCutoff(today, setsToday, DEFAULT_SET_CONFIG.defaultCutoff);
     } else {
       setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
