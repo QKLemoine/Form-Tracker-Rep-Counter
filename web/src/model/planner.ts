@@ -33,9 +33,10 @@
  * Dose: the planner needs the doses a prescription will produce before it happens.
  * `prescriptionDose` uses `setDoses` from sets.ts on an idealised set whose speed falls linearly
  * from 0 to the cutoff over `repsAtCutoff(cutoff)` reps, times the same scale the app applies
- * to logged sets (DOSE_SCALE), so planned and logged doses are measured alike. A higher cutoff
- * buys more stimulus per set but at a worse fatigue cost per unit of stimulus, so a tight
- * fatigue limit favours more, shorter sets and a loose one favours fewer, longer sets. The
+ * to logged sets (DOSE_SCALE), so planned and logged doses are measured alike. The stimulus is
+ * for strength and is near-flat past about 20% velocity loss, while fatigue keeps growing faster
+ * (see setDoses), so a cutoff past 20% buys fatigue rather than stimulus and more, shorter sets
+ * are the cheaper way to add stimulus. The
  * weekly volume cap counts the fatigue dose: it is the brake on doing too much too soon.
  */
 
