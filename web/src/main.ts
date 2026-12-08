@@ -10,7 +10,7 @@ import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, dayKey, exportHistory, importHistory, loadHistory, loadLoadPreference, recordRir, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig, type Prescription } from "./model/planner";
 import { doseHooks } from "./model/repsFit";
 import {
   buildSideModel,
@@ -110,6 +110,7 @@ const trainView = $<HTMLElement>("#train");
 const appHeader = $<HTMLElement>(".app-header");
 const setCard = $<HTMLElement>("#set-card");
 const tabBar = $<HTMLElement>(".tabbar");
+const historySummary = $<HTMLElement>("#history-summary");
 const sideEls = (side: Side) => ({
   reps: $<HTMLSpanElement>(`#reps-${side}`),
   match: $<HTMLSpanElement>(`#match-${side}`),
@@ -535,18 +536,29 @@ function describeRisk(risk: number): string {
   return `about ${Math.round(risk * 100)}% chance of going over your limit on some day in the next 2 weeks`;
 }
 
+/** Shown on a selected training day, so the state isn't colour alone. */
+const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>';
+
+/** The range input's track is teal up to its thumb (style.css reads --fill). */
+function fillRange(input: HTMLInputElement): void {
+  const min = Number(input.min), max = Number(input.max);
+  input.style.setProperty("--fill", `${((Number(input.value) - min) / (max - min)) * 100}%`);
+}
+
 /** Sides whose plan Details are open, kept across re-renders. */
 const openPlanDetails = new Set<Side>();
 
 function renderPlan(): void {
   thresholdInput.value = String(Math.round(planSettings.threshold * 100));
   thresholdValue.textContent = `${Math.round(planSettings.threshold * 100)}%`;
+  fillRange(thresholdInput);
   priorSessionsInput.value = String(Math.min(4, planSettings.priorSessionsPerWeek[exercise.name] ?? 0));
   weekdayList.replaceChildren(
     ...WEEKDAY_NAMES.map((name, day) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = name;
+      button.innerHTML = CHECK_ICON;
+      button.append(name);
       button.setAttribute("aria-pressed", String(planSettings.weekdays.includes(day)));
       button.addEventListener("click", () => {
         const weekdays = planSettings.weekdays.includes(day) ? planSettings.weekdays.filter((d) => d !== day) : [...planSettings.weekdays, day].sort();
@@ -574,25 +586,58 @@ function renderPlan(): void {
       card.className = "card plan-card";
       card.dataset.side = side;
       const heading = document.createElement("h2");
+      heading.className = "arm-name";
       heading.textContent = `${capitalized(side)} arm`;
+      const date = nextSessionDate(entry);
+      // The next session as a title, a big sets count and its cutoff; the same facts the sentence used to give.
+      const upcoming: { title: string; prescription: Prescription | null; line?: string } =
+        planSettings.weekdays.length === 0
+          ? { title: "Pick at least one day you can train.", prescription: null }
+          : !p.next || !date
+            ? { title: "Rest", prescription: null, line: "Fatigue is predicted to stay over your limit for the next two weeks." }
+            : { title: upperFirst(describeDate(date)), prescription: p.next.prescription };
+      const upcomingSentence = upcoming.prescription ? `${upcoming.title}: ${describePrescription(upcoming.prescription)}` : upcoming.line ? `${upcoming.title}: ${upcoming.line[0].toLowerCase()}${upcoming.line.slice(1)}` : upcoming.title;
+      const { today, setsToday } = entry;
+      const lines: string[] = [];
+      let doneLine: string | null = null;
+      let shown = upcoming;
+      if (today && setsToday < today.sets) {
+        shown = { title: "Today", prescription: { sets: today.sets, cutoff: today.cutoff } };
+        lines.push(`Set ${setsToday + 1} of ${today.sets} is next.`);
+        if (date && !sameDay(date, new Date())) lines.push(`Then ${upcomingSentence[0].toLowerCase()}${upcomingSentence.slice(1)}`);
+      } else if (today) {
+        doneLine = `Today's ${today.sets} sets are done. Next:`;
+      }
       const next = document.createElement("div");
       next.className = "next";
-      const date = nextSessionDate(entry);
-      const upcoming =
-        planSettings.weekdays.length === 0
-          ? "Pick at least one day you can train."
-          : !p.next || !date
-            ? "Rest: fatigue is predicted to stay over your limit for the next two weeks."
-            : `${upperFirst(describeDate(date))}: ${describePrescription(p.next.prescription)}`;
-      const { today, setsToday } = entry;
-      next.textContent = !today
-        ? upcoming
-        : setsToday < today.sets
-          ? `Today: set ${setsToday + 1} of ${today.sets}, ending each at ${percentText(today.cutoff)} velocity loss.${date && !sameDay(date, new Date()) ? ` Then ${upcoming[0].toLowerCase()}${upcoming.slice(1)}` : ""}`
-          : `Today's ${today.sets} sets are done. Next: ${upcoming}`;
+      const title = document.createElement("p");
+      title.className = "next-title";
+      title.textContent = shown.title;
+      next.append(title);
+      if (shown.prescription) {
+        const dose = document.createElement("p");
+        dose.className = "dose";
+        const n = document.createElement("span");
+        n.className = "dose-n";
+        n.textContent = String(shown.prescription.sets);
+        dose.append(n, shown.prescription.sets === 1 ? "set" : "sets");
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        chips.append(Object.assign(document.createElement("span"), { className: "chip", textContent: `stop at ${percentText(shown.prescription.cutoff)} loss` }));
+        const doseRow = document.createElement("div");
+        doseRow.className = "dose-row";
+        doseRow.append(dose, chips);
+        next.append(doseRow);
+      } else if (shown.line) {
+        lines.unshift(shown.line);
+      }
+      const line = (text: string) => Object.assign(document.createElement("p"), { className: "line", textContent: text });
+      next.append(...lines.map(line));
+      // "Done for today" leads, above the next session it points to.
+      if (doneLine) next.prepend(line(doneLine));
       // How the latest planned session went against its plan (audit A-18).
       const adherence = document.createElement("div");
-      adherence.className = "adherence";
+      adherence.className = "line adherence";
       adherence.hidden = !entry.adherence;
       if (entry.adherence) {
         const day = entry.adherence.record.day === dayKey(Date.now()) ? "Today so far" : `Last planned session (${new Date(`${entry.adherence.record.day}T00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" })})`;
@@ -844,6 +889,12 @@ function renderHistory(): void {
   if (historyPanel.hidden) return;
   const days = trainingDays(loadHistory(exercise.name)).slice(-HISTORY_DAYS).reverse();
   historyList.replaceChildren();
+  // One glance before the log: sets on the training days of the last 7 days, counting what is listed below.
+  const weekAgo = dayKey(addDays(new Date(), -6).getTime());
+  const recentSets = days.filter(({ day }) => day >= weekAgo).reduce((sum, { sets }) => sum + sets.length, 0);
+  historySummary.hidden = days.length === 0;
+  const stat = Object.assign(document.createElement("span"), { className: "stat-n", textContent: String(recentSets) });
+  historySummary.replaceChildren(stat, `${recentSets === 1 ? "set" : "sets"} in the last 7 days`);
   if (days.length > 0) {
     const head = document.createElement("li");
     head.className = "history-head";
@@ -1012,6 +1063,7 @@ trainTab.addEventListener("click", () => showTab(null));
 planToggle.addEventListener("click", () => showTab(planPanel));
 thresholdInput.addEventListener("input", () => {
   thresholdValue.textContent = `${thresholdInput.value}%`;
+  fillRange(thresholdInput);
 });
 thresholdInput.addEventListener("change", () => {
   planSettings = { ...planSettings, threshold: Number(thresholdInput.value) / 100 };
