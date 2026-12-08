@@ -499,7 +499,7 @@ function endSets(): void {
 
 /** Measure a completed rep's velocity and add it to its side's set. */
 function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]>, snap: SideSnapshot): void {
-  const velocity = repVelocity(rep, exercise, side, snap.range);
+  const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
   if (!velocity) return;
   const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
   logSet(update.ended);

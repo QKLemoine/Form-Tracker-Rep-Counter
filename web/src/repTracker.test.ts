@@ -103,3 +103,26 @@ it("uses the thresholds it is given", () => {
   run([0, 50, 96, 50, 3], { tracker: strict, startMs: 1000 });
   expect(strict.count).toBe(1);
 });
+
+it("keeps the rest just before each counted rep as its lead-in", () => {
+  // 100 ms frames; the default lead-in is the last 400 ms of rest before leaving it.
+  const { tracker, reps } = run([0, 0, 0, 0, 0, 0, 0, 0, 50, 100, 100, 50, 0, 0, 50, 100, 100, 50, 0, 0]);
+  expect(reps).toEqual([
+    [8, 9, 10, 11, 12, 13],
+    [14, 15, 16, 17, 18, 19],
+  ]);
+  // The second rep's lead-in is only the rest after the first, from the frame that ended it.
+  expect(tracker.lastLeadIn).toEqual([13]);
+
+  const first = run([0, 0, 0, 0, 0, 0, 0, 0, 50, 100, 100, 50, 0, 0]).tracker;
+  expect(first.lastLeadIn).toEqual([3, 4, 5, 6, 7]);
+});
+
+it("keeps no lead-in from before an abandoned rep", () => {
+  const tracker = new RepTracker<number>();
+  run([0, 0, 0, 0, 0], { tracker });
+  tracker.abandonRep();
+  run([0, 0, 50, 100, 100, 50, 0, 0], { tracker, startMs: 1000 });
+  // Frame indexes restart in the second run: only its own rest frame, after the abandon.
+  expect(tracker.lastLeadIn).toEqual([1]);
+});

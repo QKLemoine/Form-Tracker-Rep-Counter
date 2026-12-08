@@ -90,6 +90,8 @@ export interface SideSnapshot {
   count: number;
   /** The frames of the rep completed on this frame, for form scoring, or null. */
   completedRep: RepSample[] | null;
+  /** The frames at rest just before the completed rep, for velocity.ts to time its lift from; empty without a completed rep. */
+  completedRepLeadIn: RepSample[];
 }
 
 class SideTracker {
@@ -260,6 +262,7 @@ class SideTracker {
       phase: this.reps.phase,
       count: this.reps.count,
       completedRep,
+      completedRepLeadIn: completedRep ? this.reps.lastLeadIn : [],
     };
   }
 }
