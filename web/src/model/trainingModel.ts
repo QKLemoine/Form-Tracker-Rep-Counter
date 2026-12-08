@@ -25,7 +25,7 @@ import { dayKey, referenceLoad } from "../history";
 import { baselineVelocity, setDoses, type SetRecord } from "../sets";
 import { load, save } from "../storage";
 import { FitnessFatigueModel, type TrainingDose } from "./fitnessFatigue";
-import { DOSE_SCALE, LEARNING_PRESCRIPTION, prescriptionDose, spreadWeekdays } from "./planner";
+import { DOSE_SCALE, LEARNING_PRESCRIPTION, prescriptionDose, spreadWeekdays, type Plan, type Prescription } from "./planner";
 
 /** Rep-to-rep speed noise as a fraction of speed, for a side-on camera; R is this squared times speed squared. */
 const READINESS_NOISE = 0.08;
@@ -218,3 +218,45 @@ function parseSettings(json: string | null): PlanSettings | null {
 
 export const loadPlanSettings = (): PlanSettings => load(settingsKey, parseSettings) ?? DEFAULT_PLAN_SETTINGS;
 export const savePlanSettings = (settings: PlanSettings): boolean => save(settingsKey, settings);
+
+/** Today's planned session for one side, as the plan stood before its first set. */
+export interface TodaySession extends Prescription {
+  /** The day it is for (dayKey). */
+  day: string;
+}
+
+/**
+ * Today's session, which every set of it is cued against. Before the day's first set it is
+ * whatever the plan has for today, or null if the plan is not to train today. Once a set is in,
+ * the model has moved on to tomorrow and so has the plan, but today's session stays what it was
+ * (`stored`): re-planning only changes the days to come. A stored session from another day is
+ * ignored.
+ */
+export function todaysSession(stored: TodaySession | null, model: SideModel, sidePlan: Plan | null, setsToday: number, now: Date): TodaySession | null {
+  const today = dayKey(now.getTime());
+  if (setsToday > 0) return stored?.day === today ? stored : null;
+  const next = sidePlan?.next;
+  if (!next || dayKey(addDays(model.startDate, next.dayOffset).getTime()) !== today) return null;
+  return { day: today, sets: next.prescription.sets, cutoff: next.prescription.cutoff };
+}
+
+/** The cutoff the next set stops at: today's session's until all its sets are done, otherwise `fallback`. */
+export const sessionCutoff = (session: TodaySession | null, setsToday: number, fallback: number): number =>
+  session && setsToday < session.sets ? session.cutoff : fallback;
+
+const todayKey = (exerciseName: string, side: SetRecord["side"]) => `form-trainer:today:v1:${exerciseName}:${side}`;
+
+function parseTodaySession(json: string | null): TodaySession | null {
+  if (!json) return null;
+  try {
+    const { day, sets, cutoff } = JSON.parse(json) as Record<string, unknown>;
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    if (!Number.isInteger(sets) || (sets as number) <= 0 || typeof cutoff !== "number" || !(cutoff > 0 && cutoff < 1)) return null;
+    return { day, sets: sets as number, cutoff };
+  } catch {
+    return null;
+  }
+}
+
+export const loadTodaySession = (exerciseName: string, side: SetRecord["side"]): TodaySession | null => load(todayKey(exerciseName, side), parseTodaySession);
+export const saveTodaySession = (exerciseName: string, side: SetRecord["side"], session: TodaySession | null): boolean => save(todayKey(exerciseName, side), session);
