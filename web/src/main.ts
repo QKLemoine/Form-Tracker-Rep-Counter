@@ -28,6 +28,7 @@ import { describePrescription, forecastChart, frontierChart } from "./planView";
 import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
 import { MotionTracker, type SideSnapshot } from "./tracking";
+import { FrameClock } from "./frameClock";
 import { repVelocity, type RepVelocity } from "./velocity";
 
 /** Time to step back from the phone before recording or calibrating starts. */
@@ -130,6 +131,7 @@ let notice: { text: string; until: number } | null = null;
 let landmarkRecording: { startedAt: number; frames: RecordedFrame[] } | null = null;
 let frameIntervalMs = 0;
 let lastFrameAt = 0;
+const frameClock = new FrameClock();
 
 /** Each side's sets, timed on the wall clock so logged sets carry real dates. */
 const newSetTrackers = (): Record<Side, SetTracker> => ({ left: new SetTracker("left"), right: new SetTracker("right") });
@@ -732,13 +734,15 @@ window.addEventListener("error", (event) => reportError(event.error ?? event.mes
 window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
 
 /** Runs once per new camera frame. A throw is shown, and the next frame is still requested. */
-function onFrame(): void {
-  runFrame(processFrame, reportError, () => video.requestVideoFrameCallback(onFrame));
+function onFrame(_callbackTime: number, timing: VideoFrameCallbackMetadata): void {
+  runFrame(() => processFrame(timing), reportError, () => video.requestVideoFrameCallback(onFrame));
 }
 
-function processFrame(): void {
+function processFrame(timing: VideoFrameCallbackMetadata): void {
   if (detector && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
     const now = performance.now();
+    // Tracking runs on when the frame was taken; timers the page shows run on now.
+    const frameTime = frameClock.time(timing, now);
     if (lastFrameAt) frameIntervalMs = frameIntervalMs ? frameIntervalMs * 0.9 + (now - lastFrameAt) * 0.1 : now - lastFrameAt;
     lastFrameAt = now;
 
@@ -749,12 +753,12 @@ function processFrame(): void {
       else tracker.recalibrate();
     }
 
-    const pose: Pose | null = detector.detect(video, now);
-    snapshots = tracker.update(pose, now, { width: canvas.width, height: canvas.height });
+    const pose: Pose | null = detector.detect(video, frameTime);
+    snapshots = tracker.update(pose, frameTime, { width: canvas.width, height: canvas.height });
     handleSnapshots(snapshots, now);
 
     if (landmarkRecording) {
-      landmarkRecording.frames.push(recordFrame(pose, now - landmarkRecording.startedAt));
+      landmarkRecording.frames.push(recordFrame(pose, Math.max(0, frameTime - landmarkRecording.startedAt)));
       if (now - landmarkRecording.startedAt >= MAX_LANDMARK_RECORDING_MS) saveLandmarkRecording();
     }
 

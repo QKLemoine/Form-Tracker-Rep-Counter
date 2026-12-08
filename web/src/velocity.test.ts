@@ -86,6 +86,20 @@ describe("repVelocity on a synthetic rep", () => {
     expect(v.peakConcentricVelocity).toBeLessThan(91 * 1.1);
   });
 
+  it("reports how the rep was sampled: measured and filled-in frames, frame rate and dropped frames", () => {
+    const rep = steadyRep(145, 55, 990, 990);
+    for (let i = 10; i < 13; i++) rep[i] = frame(rep[i].pose.t, rep[i].pose.angles.r_elbow!, "interpolated");
+    // The page missed three frames in a row, and later one more.
+    const dropped = [20, 21, 22, 40];
+    const kept = rep.filter((_, i) => !dropped.includes(i));
+    const v = repVelocity(kept, curl, "right", RANGE)!;
+    expect(v.observedFrames + v.interpolatedFrames).toBe(kept.length);
+    expect(v.interpolatedFrames).toBe(3);
+    expect(v.droppedFrames).toBe(4);
+    expect(v.fps).toBeCloseTo(((kept.length - 1) * 1000) / (kept.at(-1)!.pose.t - kept[0].pose.t));
+    expect(repVelocity(rep, curl, "right", RANGE)!.droppedFrames).toBe(0);
+  });
+
   it("needs a few measured frames", () => {
     expect(repVelocity([frame(0, 140), frame(33, 100)], curl, "right", RANGE)).toBeNull();
   });

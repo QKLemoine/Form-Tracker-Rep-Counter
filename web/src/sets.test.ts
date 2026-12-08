@@ -10,6 +10,10 @@ const rep = (velocity: number): RepVelocity => ({
   meanConcentricVelocity: velocity,
   peakConcentricVelocity: velocity * 1.3,
   distalSpeed: null,
+  observedFrames: 30,
+  interpolatedFrames: 0,
+  fps: 30,
+  droppedFrames: 0,
 });
 const record = (velocity: number): RepRecord => ({ t: 0, velocity, concentricMs: 1, romDegrees: 60 });
 

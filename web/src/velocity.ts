@@ -33,6 +33,34 @@ export interface RepVelocity {
   peakConcentricVelocity: number;
   /** Mean speed of the distal joint (the wrist in a curl) over the concentric phase, in m/s on MediaPipe's estimated scale; null without positions. */
   distalSpeed: number | null;
+  /** Frames of the rep where the tracked angle was measured. */
+  observedFrames: number;
+  /** Frames of the rep where the tracked angle was filled in across a short gap. */
+  interpolatedFrames: number;
+  /** Frames per second the rep was tracked at, from its first to its last frame. */
+  fps: number;
+  /** Camera frames the page never processed during the rep, seen as gaps of two or more frame intervals between capture times. */
+  droppedFrames: number;
+}
+
+/** How well a rep was sampled: measured and filled-in frames of its angle, the frame rate, and frames dropped. */
+export function repSampling(
+  rep: readonly RepSample[],
+  angleName: AngleName,
+): Pick<RepVelocity, "observedFrames" | "interpolatedFrames" | "fps" | "droppedFrames"> {
+  const origins = rep.map((sample) => (sample.pose.angles[angleName] === null ? null : sample.pose.origin[angleName]));
+  const times = rep.map((sample) => sample.pose.t);
+  const intervals = times.slice(1).map((t, i) => t - times[i]).filter((dt) => dt > 0);
+  const sorted = [...intervals].sort((a, b) => a - b);
+  // The usual interval stands for the camera's frame rate: a gap of k intervals hides k - 1 frames.
+  const usual = sorted[Math.floor(sorted.length / 2)];
+  const duration = times.at(-1)! - times[0];
+  return {
+    observedFrames: origins.filter((origin) => origin === "observed").length,
+    interpolatedFrames: origins.filter((origin) => origin === "interpolated").length,
+    fps: duration > 0 ? ((times.length - 1) * 1000) / duration : 0,
+    droppedFrames: usual ? intervals.reduce((sum, dt) => sum + Math.max(0, Math.round(dt / usual) - 1), 0) : 0,
+  };
 }
 
 /** How close to the furthest point of the rep counts as having reached the top, as a fraction of the way there from leaving rest. */
@@ -121,5 +149,6 @@ export function repVelocity(rep: readonly RepSample[], exercise: Exercise, side:
     meanConcentricVelocity: romDegrees / (concentricMs / 1000),
     peakConcentricVelocity: Math.max(peakVelocity, romDegrees / (concentricMs / 1000)),
     distalSpeed: measured ? path / (concentricMs / 1000) : null,
+    ...repSampling(rep, angleName),
   };
 }
