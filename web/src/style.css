@@ -1074,20 +1074,17 @@ input[type="range"]::-moz-range-thumb {
   inset: min(0px, calc((100% - 48px) / 2)) 0;
 }
 
-/* The check: a small teal badge with a white ring at the circle's top-right. */
+/* The check: a small white tick tucked under the day name inside the filled circle, so it never covers the label. */
 .weekday-list button svg {
   display: none;
   position: absolute;
-  top: -1px;
-  right: -1px;
-  width: 16px;
-  height: 16px;
-  padding: 2px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px var(--surface);
+  left: 50%;
+  bottom: 14%;
+  width: 11px;
+  height: 11px;
+  transform: translateX(-50%);
   fill: none;
-  stroke: #fff;
+  stroke: var(--on-accent);
   stroke-width: 3.5;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -1098,6 +1095,7 @@ input[type="range"]::-moz-range-thumb {
   color: var(--on-accent);
   box-shadow: none;
   font-weight: 600;
+  padding-bottom: 12%;
 }
 
 .weekday-list button[aria-pressed="true"] svg {
