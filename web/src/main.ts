@@ -29,6 +29,7 @@ import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
 import { MotionTracker, type SideSnapshot } from "./tracking";
 import { repVelocity, type RepVelocity } from "./velocity";
+import { SIDE_ON_MAX_YAW, type RepView } from "./view";
 
 /** Time to step back from the phone before recording or calibrating starts. */
 const COUNTDOWN_MS = 5000;
@@ -137,6 +138,8 @@ let setTrackers = newSetTrackers();
 /** Each side's last rep's velocity, and where its set stands. Cleared when the set ends. */
 let lastVelocity: Record<Side, RepVelocity | null> = { left: null, right: null };
 let lastRepUpdate: Record<Side, RepUpdate | null> = { left: null, right: null };
+/** Each side's last rep's camera view; a rep filmed too far from side-on gets no velocity. */
+let lastView: Record<Side, RepView | null> = { left: null, right: null };
 /** The weight entered for the current exercise, in kg, and the unit it is shown in. */
 let loadPreference: LoadPreference = loadLoadPreference(exercise.name);
 
@@ -329,6 +332,7 @@ function logSet(set: SetRecord | null): void {
   if (!set) return;
   lastRepUpdate[set.side] = null;
   lastVelocity[set.side] = null;
+  lastView[set.side] = null;
   if (set.reps.length < MIN_SET_REPS) return;
   const added = addSets(exercise.name, [set]);
   showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
@@ -497,6 +501,14 @@ function endSets(): void {
 
 /** Measure a completed rep's velocity and add it to its side's set. */
 function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]>, snap: SideSnapshot): void {
+  lastView[side] = snap.completedRepView;
+  if (!snap.completedRepView?.sideOn) {
+    // Off side-on the speed reads high by a factor that grows with the angle, so the rep is left out of the set.
+    lastVelocity[side] = null;
+    const yaw = snap.completedRepView?.yawDegrees;
+    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn so your side faces the camera.`);
+    return;
+  }
   const velocity = repVelocity(rep, exercise, side, snap.range);
   if (!velocity) return;
   const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
@@ -558,7 +570,7 @@ function renderHud(): void {
     const progress = snap?.calibrationProgress;
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : "–";
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : lastView[side]?.sideOn === false ? "turn side-on" : "–";
     els.loss.textContent = update ? percentText(update.velocityLoss) : "–";
     const stop = update?.stop ?? false;
     els.panel.classList.toggle("stop", stop);
@@ -629,7 +641,7 @@ function renderDebug(): void {
       `  joint visibility  ${snap.jointVisibility?.map((v) => v.toFixed(2)).join("  ") ?? "–"}`,
       `  angle  3D raw ${n(snap.rawAngle, 1)}   smoothed ${n(snap.angle, 1)}   2D ${n(snap.angle2d, 1)}${snap.implausibleJump ? "   JUMP IGNORED" : ""}`,
       `  range  ${describeRange(snap.range)} ${snap.calibrated ? "(calibrated)" : "(default)"}${snap.calibrationProgress ? ` learning ${snap.calibrationProgress.reps}/${snap.calibrationProgress.needed}` : ""}   bar ${n(snap.percent)}%`,
-      `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}`,
+      `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}   view ${n(lastView[side]?.yawDegrees ?? null)}° from side-on (max ${SIDE_ON_MAX_YAW}°)`,
     );
     const v = lastVelocity[side];
     if (v) {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { EXERCISES, SIDES, type AngleRange } from "./exercises";
-import frontFixture from "./fixtures/curl-front-screenrec.json";
 import rightFixture from "./fixtures/curl-side-right.json";
 import { ANGLES, type AngleName, type Origin, type PoseTrackFrame } from "./poseTrack";
 import { playback, type LandmarkRecording } from "./recording";
@@ -147,19 +146,5 @@ describe("repVelocity on recorded curls", () => {
     expect(right[0]).toBeLessThan(400);
     expect(distal[0]).toBeGreaterThan(0.05);
     expect(distal[0]).toBeLessThan(3);
-  });
-
-  it("gives a velocity for every front-view curl, though one too noisy to judge fatigue by", () => {
-    // Both arms curl together here, yet on the last six reps the left arm reads 2-4 times slower
-    // than the right, and the right arm's own reps scatter by about 20%: from the front, the joint
-    // moves mostly in depth, the axis the 3D estimate reads worst. Velocity loss needs a side-on
-    // camera; this test only checks that front-view reps still get a sane number.
-    const { left, right } = velocities(frontFixture as LandmarkRecording);
-    expect(left).toHaveLength(10);
-    expect(right).toHaveLength(10);
-    for (const v of [...left, ...right]) {
-      expect(v).toBeGreaterThan(5);
-      expect(v).toBeLessThan(400);
-    }
   });
 });

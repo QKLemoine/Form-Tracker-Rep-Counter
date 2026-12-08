@@ -71,7 +71,7 @@ function movingAverage(times: number[], values: number[], halfWidthMs: number): 
  */
 export function repVelocity(rep: readonly RepSample[], exercise: Exercise, side: Side, range: AngleRange): RepVelocity | null {
   const angleName = trackedAngle(exercise, side);
-  const frames = rep.map((sample) => sample.pose).filter((frame) => frame.angles[angleName] !== null);
+  const frames = rep.map((sample) => sample.image ?? sample.pose).filter((frame) => frame.angles[angleName] !== null);
   if (frames.length < 3) return null;
 
   const times = frames.map((frame) => frame.t);

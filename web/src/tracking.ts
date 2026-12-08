@@ -8,6 +8,7 @@ import { HysteresisGate, OneEuroFilter } from "./filters";
 import { sideFrame, torsoLean, type Frame } from "./formScoring";
 import { JOINTS, MEDIAPIPE_LANDMARK, frameFromPose, interpolateFrame, type PoseTrackFrame } from "./poseTrack";
 import { DEFAULT_REP_CONFIG, RepTracker, type RepConfig, type RepPhase } from "./repTracker";
+import { imageAngleFrame, repView, type RepView } from "./view";
 
 /** One pose, indexable by MediaPipe landmark id. */
 export interface PoseInput {
@@ -56,6 +57,8 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
 export interface RepSample {
   position: Frame;
   pose: PoseTrackFrame;
+  /** `pose` with its angles measured in the flat image (view.ts): the side-on velocity signal. Absent on samples built by hand, which then use `pose`. */
+  image?: PoseTrackFrame;
 }
 
 /** Something calibration did on this frame, for the page to tell the person about. */
@@ -90,6 +93,8 @@ export interface SideSnapshot {
   count: number;
   /** The frames of the rep completed on this frame, for form scoring, or null. */
   completedRep: RepSample[] | null;
+  /** The camera view over the completed rep, which says whether its velocity counts; null with no completed rep. */
+  completedRepView: RepView | null;
 }
 
 class SideTracker {
@@ -108,7 +113,7 @@ class SideTracker {
   private jump: { angle: number; t: number }[] = [];
   /** The last used frame's sample, and the frames skipped since, to fill in if the side comes back within the grace period. */
   private lastSample: RepSample | null = null;
-  private skipped: PoseTrackFrame[] = [];
+  private skipped: Required<Pick<RepSample, "pose" | "image">>[] = [];
 
   constructor(
     private readonly side: Side,
@@ -178,14 +183,15 @@ class SideTracker {
     const ids = this.exercise.joints[this.side];
     const joints = JOINTS.filter((joint) => ids.includes(MEDIAPIPE_LANDMARK[joint]));
     return this.skipped.map((gap) => {
-      const pose = interpolateFrame(before.pose, next.pose, gap, joints);
-      const f = (gap.t - before.pose.t) / (next.pose.t - before.pose.t);
-      return { position: before.position.map((v, i) => v + (next.position[i] - v) * f), pose };
+      const pose = interpolateFrame(before.pose, next.pose, gap.pose, joints);
+      const image = interpolateFrame(before.image!, next.image!, gap.image, joints);
+      const f = (gap.pose.t - before.pose.t) / (next.pose.t - before.pose.t);
+      return { position: before.position.map((v, i) => v + (next.position[i] - v) * f), pose, image };
     });
   }
 
-  /** `trackFrame` is this frame as PoseTrack, shared by both sides. */
-  update(pose: PoseInput | null, trackFrame: PoseTrackFrame, timeMs: number, imageSize: { width: number; height: number }): SideSnapshot {
+  /** `trackFrame` is this frame as PoseTrack, and `imageFrame` the same with image angles, both shared by both sides. */
+  update(pose: PoseInput | null, trackFrame: PoseTrackFrame, imageFrame: PoseTrackFrame, timeMs: number, imageSize: { width: number; height: number }): SideSnapshot {
     const joints = this.exercise.joints[this.side];
     const jointVisibility = pose ? joints.map((id) => pose.image[id].visibility ?? 0) : null;
     const leastVisible = jointVisibility ? Math.min(...jointVisibility) : 0;
@@ -211,7 +217,7 @@ class SideTracker {
       this.angle = this.filter.filter(rawAngle, timeMs);
       this.percent = angleToPercent(this.angle, this.range);
       const frame = sideFrame(toPixels, this.exercise, this.side);
-      const sample = { position: frame, pose: trackFrame };
+      const sample = { position: frame, pose: trackFrame, image: imageFrame };
       // Frames skipped within the grace period are filled in, so the rep's record has no hole.
       if (this.lastSample && this.skipped.length > 0) this.reps.appendFrames(this.fillGap(sample));
       completedRep = this.reps.update(this.percent, sample, timeMs);
@@ -241,7 +247,7 @@ class SideTracker {
       this.lastSample = null;
       this.skipped = [];
     } else if (this.lastSample) {
-      this.skipped.push(trackFrame);
+      this.skipped.push({ pose: trackFrame, image: imageFrame });
     }
 
     return {
@@ -260,6 +266,7 @@ class SideTracker {
       phase: this.reps.phase,
       count: this.reps.count,
       completedRep,
+      completedRepView: completedRep ? repView(completedRep) : null,
     };
   }
 }
@@ -275,7 +282,11 @@ export class MotionTracker {
   /** Advance by one camera frame. `pose` is null when no one is in view. */
   update(pose: PoseInput | null, timeMs: number, imageSize: { width: number; height: number }): Record<Side, SideSnapshot> {
     const trackFrame = frameFromPose(pose, timeMs);
-    return { left: this.sides.left.update(pose, trackFrame, timeMs, imageSize), right: this.sides.right.update(pose, trackFrame, timeMs, imageSize) };
+    const imageFrame = imageAngleFrame(trackFrame, pose, imageSize);
+    return {
+      left: this.sides.left.update(pose, trackFrame, imageFrame, timeMs, imageSize),
+      right: this.sides.right.update(pose, trackFrame, imageFrame, timeMs, imageSize),
+    };
   }
 
   /** Use a fixed range for one side, or null to go back to the exercise's default. */
