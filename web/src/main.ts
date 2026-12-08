@@ -23,6 +23,7 @@ import {
   type SideModel,
   type TodaySession,
 } from "./model/trainingModel";
+import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
 import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
@@ -716,8 +717,26 @@ function downloadJson(data: unknown, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-/** Runs once per new camera frame. */
+/** Show an error that would otherwise pass unseen, and log it once per distinct message. */
+let lastReportedError: string | null = null;
+function reportError(error: unknown): void {
+  const message = errorMessage(error);
+  if (message !== lastReportedError) console.error(error);
+  lastReportedError = message;
+  const text = `Something went wrong: ${message}. Tracking continues; reload the page if it misbehaves.`;
+  setStatus(text, true);
+  showNotice(text, 8000);
+}
+
+window.addEventListener("error", (event) => reportError(event.error ?? event.message));
+window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+
+/** Runs once per new camera frame. A throw is shown, and the next frame is still requested. */
 function onFrame(): void {
+  runFrame(processFrame, reportError, () => video.requestVideoFrameCallback(onFrame));
+}
+
+function processFrame(): void {
   if (detector && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
     const now = performance.now();
     if (lastFrameAt) frameIntervalMs = frameIntervalMs ? frameIntervalMs * 0.9 + (now - lastFrameAt) * 0.1 : now - lastFrameAt;
@@ -744,7 +763,6 @@ function onFrame(): void {
     renderDebug();
     setStatus(statusText(pose !== null, now));
   }
-  video.requestVideoFrameCallback(onFrame);
 }
 
 function toggleSession(kind: Session["kind"]): void {

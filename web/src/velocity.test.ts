@@ -10,12 +10,12 @@ import { repVelocity, trackedAngle } from "./velocity";
 const curl = EXERCISES.bicep_curl;
 const RANGE: AngleRange = [150, 90];
 
-/** A frame where only the right elbow angle is known. */
-function frame(t: number, elbow: number, origin: Origin = "observed"): RepSample {
+/** A frame where only one angle is known: the right elbow, unless another is named. */
+function frame(t: number, elbow: number, origin: Origin = "observed", name: AngleName = "r_elbow"): RepSample {
   const angles = Object.fromEntries(ANGLES.map((name) => [name, null])) as Record<AngleName, number | null>;
   const origins = Object.fromEntries(ANGLES.map((name) => [name, null])) as Record<AngleName, Origin | null>;
-  angles.r_elbow = elbow;
-  origins.r_elbow = origin;
+  angles[name] = elbow;
+  origins[name] = origin;
   const pose: PoseTrackFrame = { t, positions: null, confidence: null, angles, origin: origins };
   return { position: [], pose };
 }
@@ -88,6 +88,36 @@ describe("repVelocity on a synthetic rep", () => {
 
   it("needs a few measured frames", () => {
     expect(repVelocity([frame(0, 140), frame(33, 100)], curl, "right", RANGE)).toBeNull();
+  });
+});
+
+describe("repVelocity on a synthetic squat", () => {
+  const squat = EXERCISES.squat;
+  const SQUAT_RANGE: AngleRange = [170, 90];
+  /** A squat that bends the right knee from 150 to 100 degrees in `descentMs`, then straightens it back in `ascentMs`. */
+  function squatRep(descentMs: number, ascentMs: number, frameMs = 33): RepSample[] {
+    const rep: RepSample[] = [];
+    for (let t = 0; t <= descentMs; t += frameMs) rep.push(frame(t, 150 - (50 * t) / descentMs, "observed", "r_knee"));
+    for (let t = frameMs; t <= ascentMs; t += frameMs) rep.push(frame(descentMs + t, 100 + (50 * t) / ascentMs, "observed", "r_knee"));
+    return rep;
+  }
+
+  it("measures the lift as the ascent, not the descent", () => {
+    // Fast down (0.6 s), slow up (1.5 s): the lift is the rise, at about 50 / 1.5 = 33 degrees per second.
+    const v = repVelocity(squatRep(600, 1500), squat, "right", SQUAT_RANGE)!;
+    expect(Math.abs(v.concentricMs - 0.9 * 1500)).toBeLessThanOrEqual(66);
+    expect(Math.abs(v.eccentricMs - 0.9 * 600)).toBeLessThanOrEqual(66);
+    expect(v.meanConcentricVelocity).toBeGreaterThan(33 * 0.95);
+    expect(v.meanConcentricVelocity).toBeLessThan(33 * 1.05);
+    expect(v.peakConcentricVelocity).toBeLessThan(33 * 1.2);
+  });
+
+  it("follows the ascent speed and ignores the descent speed", () => {
+    const base = repVelocity(squatRep(700, 700), squat, "right", SQUAT_RANGE)!;
+    const slowUp = repVelocity(squatRep(700, 1400), squat, "right", SQUAT_RANGE)!;
+    const slowDown = repVelocity(squatRep(1400, 700), squat, "right", SQUAT_RANGE)!;
+    expect(slowUp.meanConcentricVelocity / base.meanConcentricVelocity).toBeCloseTo(0.5, 1);
+    expect(slowDown.meanConcentricVelocity / base.meanConcentricVelocity).toBeCloseTo(1, 1);
   });
 });
 

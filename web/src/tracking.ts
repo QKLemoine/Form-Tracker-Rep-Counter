@@ -200,7 +200,9 @@ class SideTracker {
     // A frame is only used while the side is visible and this frame itself is confident: the pose
     // model still reports a guessed position for a hidden limb, and that guess moves like a real rep.
     // Nor is a frame whose angle jumps faster than the limb can move: a misread, even when confident.
-    const confident = pose !== null && rawAngle !== null && visible && leastVisible >= this.config.visibilityExit;
+    // A non-finite coordinate is a missing pose: it would pass the jump check and stick in the filter.
+    const finite = pose !== null && rawAngle !== null && Number.isFinite(rawAngle) && joints.every((id) => Number.isFinite(pose.image[id].x) && Number.isFinite(pose.image[id].y));
+    const confident = finite && visible && leastVisible >= this.config.visibilityExit;
     const usable = confident && this.plausible(rawAngle!, timeMs);
     let completedRep: RepSample[] | null = null;
     let calibrationEvent: CalibrationEvent | null = null;

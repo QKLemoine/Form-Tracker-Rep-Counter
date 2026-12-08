@@ -11,6 +11,14 @@ describe("OneEuroFilter", () => {
     expect(new OneEuroFilter().filter(123, 0)).toBe(123);
   });
 
+  it("ignores a non-finite value instead of sticking at NaN", () => {
+    const filter = new OneEuroFilter();
+    filter.filter(90, 0);
+    expect(filter.filter(NaN, FRAME_MS)).toBe(90);
+    expect(filter.filter(Infinity, 2 * FRAME_MS)).toBe(90);
+    expect(filter.filter(100, 3 * FRAME_MS)).toBeGreaterThan(90);
+  });
+
   it("leaves a steady signal alone", () => {
     const filter = new OneEuroFilter();
     const out = Array.from({ length: 30 }, (_, i) => filter.filter(90, i * FRAME_MS));
