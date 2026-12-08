@@ -90,6 +90,8 @@ export interface SideSnapshot {
   count: number;
   /** The frames of the rep completed on this frame, for form scoring, or null. */
   completedRep: RepSample[] | null;
+  /** True on the frame a rep that left rest fell back without reaching the top (repTracker.ts `failedPercent`): a failed rep. */
+  failedRep: boolean;
   /** The frames at rest just before the completed rep, for velocity.ts to time its lift from; empty without a completed rep. */
   completedRepLeadIn: RepSample[];
 }
@@ -208,6 +210,7 @@ class SideTracker {
     const usable = confident && this.plausible(rawAngle!, timeMs);
     let completedRep: RepSample[] | null = null;
     let calibrationEvent: CalibrationEvent | null = null;
+    const failedBefore = this.reps.failed;
     if (usable) {
       if (timeMs - this.lastUsedAt > this.config.filterResetMs) this.filter.reset();
       this.angle = this.filter.filter(rawAngle, timeMs);
@@ -262,6 +265,7 @@ class SideTracker {
       phase: this.reps.phase,
       count: this.reps.count,
       completedRep,
+      failedRep: this.reps.failed > failedBefore,
       completedRepLeadIn: completedRep ? this.reps.lastLeadIn : [],
     };
   }

@@ -177,6 +177,7 @@ describe("today's session", () => {
     let stored: TodaySession | null = null;
     const log = [...past];
     const tracker = new SetTracker("right");
+    tracker.calibrated = true;
     for (let k = 0; k < 7; k++) {
       const now = day(18, 9 + k);
       const model = buildSideModel(log, "right", now);

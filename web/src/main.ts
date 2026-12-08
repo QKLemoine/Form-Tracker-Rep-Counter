@@ -333,7 +333,7 @@ function logSet(set: SetRecord | null): void {
   lastVelocity[set.side] = null;
   if (set.reps.length < MIN_SET_REPS) return;
   const added = addSets(exercise.name, [set]);
-  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
   renderHistory();
   schedulePlans();
 }
@@ -501,6 +501,7 @@ function endSets(): void {
 function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]>, snap: SideSnapshot): void {
   const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
   if (!velocity) return;
+  setTrackers[side].calibrated = snap.calibrated;
   const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
   logSet(update.ended);
   lastVelocity[side] = velocity;
@@ -511,6 +512,10 @@ function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
   for (const side of SIDES) logSet(setTrackers[side].tick(Date.now()));
   for (const side of SIDES) {
     reportCalibration(side, snaps);
+    if (snaps[side].failedRep) {
+      setTrackers[side].calibrated = snaps[side].calibrated;
+      logSet(setTrackers[side].addFailedRep(Date.now()));
+    }
     const rep = snaps[side].completedRep;
     if (!rep) continue;
     trackVelocity(side, rep, snaps[side]);
