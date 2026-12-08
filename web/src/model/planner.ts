@@ -13,8 +13,14 @@
  *    rises above the chosen threshold on any day. Fatigue is therefore kept under the
  *    threshold with about 95% confidence, and less certainty about the user makes plans more
  *    cautious.
- * 4. Of the rest, pick the one with the most predicted adaptation effect, averaged over the
- *    horizon so that training sooner counts for more, with less fatigue breaking ties.
+ * 4. Of the rest, pick the one that builds up the most adaptation trace A (the stimulus the
+ *    model carries forward), averaged over the horizon so that training sooner counts for more,
+ *    with less fatigue breaking ties. The objective is A, not the adaptation effect kA·A: kA is
+ *    a positive gain the model knows poorly, and while its estimate is at or below zero, kA·A
+ *    would rank resting best, and with no session there is nothing to learn from, so the plan
+ *    would rest for good. If no schedule that trains is within the limits although fatigue is
+ *    under the limit now, the plan is the lightest schedule instead, so the model keeps seeing
+ *    sessions to learn from.
  * 5. Report the chance that the chosen schedule goes over the limit on any day of the horizon
  *    (`breachRisk`). The per-day bound in step 3 does not cover that, and it is higher.
  * 6. Act only on its first session. After that session is logged, the filter updates and the
@@ -136,7 +142,9 @@ const MAX_START_DELAY = 7;
 
 /**
  * Every candidate schedule, starting on a day whose weekday is `startWeekday`. Always includes
- * all-rest. Each weekly template also comes in versions that skip its sessions in the first 1 to 7
+ * all-rest. No schedule trains on two days in a row: the model's fatigue fades over a week and
+ * has no faster part, so it would underrate how tired the day after a session leaves the user
+ * (audit A-08), and a weekly template that can only fit on adjacent days is left out. Each weekly template also comes in versions that skip its sessions in the first 1 to 7
  * days, so a user carrying leftover fatigue can wait a few days instead of resting two weeks. The
  * set does not depend on the fatigue limit, so a looser limit can only add choices.
  */
@@ -145,7 +153,10 @@ export function candidateSchedules(config: PlannerConfig, startWeekday: number):
   const out: Candidate[] = [rest];
   const available = [...new Set(config.trainingWeekdays)];
   for (let perWeek = 1; perWeek <= Math.min(config.maxSessionsPerWeek, available.length); perWeek++) {
-    const weekdays = new Set(spreadWeekdays(available, perWeek));
+    const picked = spreadWeekdays(available, perWeek);
+    // spreadWeekdays maximises the smallest gap, so if its pick has adjacent days, every pick does.
+    if (picked.some((d, i) => (picked[(i + 1) % picked.length] - d + 7) % 7 === 1)) continue;
+    const weekdays = new Set(picked);
     const trainingDays = Array.from({ length: config.horizonDays }, (_, i) => i).filter((i) => weekdays.has((startWeekday + i) % 7));
     // Only delays that skip a different number of sessions give different schedules.
     const delays: number[] = [];
@@ -185,7 +196,7 @@ export interface DayForecast {
 export interface Evaluation {
   candidate: Candidate;
   feasible: boolean;
-  /** Predicted adaptation effect averaged over the horizon (deg/s): more, and sooner, is better. */
+  /** Predicted adaptation trace A averaged over the horizon (dose units): more, and sooner, is better. */
   objective: number;
   /** Highest fatigue upper bound over the horizon (deg/s). */
   peakFatigueBound: number;
@@ -210,6 +221,7 @@ function rollout(model: FitnessFatigueModel, candidate: Candidate, config: Plann
   const forecast: DayForecast[] = [];
   const bounds: number[] = [];
   const weekDoses: number[] = [];
+  let adaptation = 0;
   for (let day = 0; day < candidate.days.length; day++) {
     const p = candidate.days[day];
     const dose = p ? prescriptionDose(p, config.repsAtCutoff) : { stimulus: 0, fatigue: 0 };
@@ -219,11 +231,12 @@ function rollout(model: FitnessFatigueModel, candidate: Candidate, config: Plann
     const fatigue = sim.fatigueEffect();
     bounds.push(fatigue.mean + config.z * fatigue.sd);
     forecast.push({ day: day + 1, readiness: sim.readiness(), fatigue, adaptation: sim.adaptationEffect() });
+    adaptation += sim.parameters().A.mean;
   }
   // Averaging over the horizon instead of taking the last day stops "train later" from looking
   // as good as "train now", which would let the plan put off work it never does (it is re-planned
   // before it gets there).
-  const objective = forecast.reduce((sum, f) => sum + f.adaptation.mean, 0) / Math.max(1, forecast.length);
+  const objective = adaptation / Math.max(1, forecast.length);
   return { candidate, forecast, bounds, weekDoses, objective };
 }
 
@@ -320,6 +333,8 @@ export interface Plan {
   next: { dayOffset: number; prescription: Prescription } | null;
   /** True if leftover fatigue is over the threshold now, so the plan starts with rest. */
   overThreshold: boolean;
+  /** True if nothing that trains was within the limits, so the plan is the lightest schedule, to keep learning (see step 4 above). */
+  exploring: boolean;
   learning: boolean;
   /** Fatigue limit in deg/s that the threshold came to. */
   fatigueLimit: number;
@@ -360,6 +375,17 @@ function judgeAll(rollouts: readonly Rollout[], input: PlanInput, config: Planne
   return [{ ...judge(rest, config, limit, doseLimit, []), feasible: true }, ...others.map((r) => judge(r, config, limit, doseLimit, rest.bounds))];
 }
 
+/** The lightest schedule that trains: once a week, the fewest sets, the lowest cutoff, starting now. */
+function lightest(evaluations: readonly Evaluation[]): Evaluation | null {
+  let best: Evaluation | null = null;
+  for (const e of evaluations) {
+    const c = e.candidate;
+    if (c.sessionsPerWeek !== 1 || c.startDelay !== 0 || c.lighterFirstWeek) continue;
+    if (!best || c.sets < best.candidate.sets || (c.sets === best.candidate.sets && c.cutoff < best.candidate.cutoff)) best = e;
+  }
+  return best;
+}
+
 /**
  * The learning schedule: LEARNING_PRESCRIPTION on up to three spread-out available days, the same
  * every week, whatever the model says. Until the model has seen enough sessions its estimates
@@ -373,19 +399,28 @@ function learningSchedule(config: PlannerConfig, startWeekday: number): Candidat
 
 /** Evaluate every candidate and choose. Pure: the model is not changed. */
 export function plan(input: PlanInput, config: PlannerConfig = DEFAULT_PLANNER_CONFIG): Plan {
-  const limit = fatigueLimit(input.model, config.fatigueThreshold);
   // While learning, the plan is fixed, so only all-rest (for the leftover-fatigue check) is needed.
-  const rollouts = input.learning ? [rollout(input.model, candidateSchedules(config, input.startWeekday)[0], config)] : rolloutAll(input, config);
+  return planFrom(input.learning ? [rollout(input.model, candidateSchedules(config, input.startWeekday)[0], config)] : rolloutAll(input, config), input, config);
+}
+
+/** `plan` from candidates already rolled forward (all-rest first). */
+function planFrom(rollouts: readonly Rollout[], input: PlanInput, config: PlannerConfig): Plan {
+  const limit = fatigueLimit(input.model, config.fatigueThreshold);
   const evaluations = judgeAll(rollouts, input, config, limit);
   const rest = evaluations[0];
-  const best = input.learning ? evaluate(input.model, learningSchedule(config, input.startWeekday), config, Infinity, Infinity) : (choose(evaluations) ?? rest);
+  const restBound = rest.forecast[0] ? rest.forecast[0].fatigue.mean + config.z * rest.forecast[0].fatigue.sd : -Infinity;
+  const overThreshold = restBound > limit;
+  const chosen = input.learning ? evaluate(input.model, learningSchedule(config, input.startWeekday), config, Infinity, Infinity) : (choose(evaluations) ?? rest);
+  // Resting under the limit only because the model is unsure would leave it unsure for good.
+  const explore = !input.learning && !overThreshold && chosen.candidate.sessionsPerWeek === 0 ? lightest(evaluations) : null;
+  const best = explore ? { ...explore, candidate: { ...explore.candidate, label: `${explore.candidate.label} · lightest, to keep learning` } } : chosen;
   const nextDay = best.candidate.days.findIndex((p) => p !== null);
   const next = nextDay < 0 ? null : { dayOffset: nextDay, prescription: best.candidate.days[nextDay]! };
-  const restBound = rest.forecast[0] ? rest.forecast[0].fatigue.mean + config.z * rest.forecast[0].fatigue.sd : -Infinity;
   return {
     best,
     next,
-    overThreshold: restBound > limit,
+    overThreshold,
+    exploring: explore !== null,
     learning: input.learning,
     fatigueLimit: limit,
     risk: breachRisk(input.model, best.candidate, config, limit),
@@ -396,19 +431,31 @@ export function plan(input: PlanInput, config: PlannerConfig = DEFAULT_PLANNER_C
 
 export interface FrontierPoint {
   threshold: number;
-  /** Predicted adaptation effect at the horizon of the best safe plan, or null if none trains. */
+  /** The best safe plan's objective (adaptation trace A, averaged over the horizon), or null if none trains. */
   objective: number | null;
   label: string | null;
 }
 
 /**
- * The best achievable adaptation at each fatigue threshold: the trade-off curve behind the
+ * The most adaptation trace the best safe plan builds up at each fatigue threshold: the trade-off curve behind the
  * slider. Candidates are simulated once and re-checked against each threshold.
  */
 export function frontier(input: PlanInput, thresholds: readonly number[], config: PlannerConfig = DEFAULT_PLANNER_CONFIG): FrontierPoint[] {
-  const rollouts = rolloutAll(input, config);
+  return frontierFrom(rolloutAll(input, config), input, thresholds, config);
+}
+
+function frontierFrom(rollouts: readonly Rollout[], input: PlanInput, thresholds: readonly number[], config: PlannerConfig): FrontierPoint[] {
   return thresholds.map((threshold) => {
     const best = choose(judgeAll(rollouts, input, config, fatigueLimit(input.model, threshold)).filter((e) => e.candidate.sessionsPerWeek > 0));
     return { threshold, objective: best?.objective ?? null, label: best?.candidate.label ?? null };
   });
+}
+
+/**
+ * `plan` and `frontier` together, rolling every candidate forward once for both: the rollouts are
+ * most of the work, and neither depends on the fatigue limit.
+ */
+export function planAndFrontier(input: PlanInput, thresholds: readonly number[], config: PlannerConfig = DEFAULT_PLANNER_CONFIG): { plan: Plan; frontier: FrontierPoint[] } {
+  const rollouts = rolloutAll(input, config);
+  return { plan: planFrom(input.learning ? rollouts.slice(0, 1) : rollouts, input, config), frontier: frontierFrom(rollouts, input, thresholds, config) };
 }

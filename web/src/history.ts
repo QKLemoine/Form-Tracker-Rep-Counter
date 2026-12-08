@@ -31,8 +31,8 @@ export function parseSet(data: unknown): SetRecord | null {
   return { side, startedAt: startedAt as number, endedAt: endedAt as number, load: weight as number | null, reps: parsed as RepRecord[], velocityLoss: velocityLoss as number };
 }
 
-/** A stored list of sets, or null if it is not one. One malformed set rejects the whole list, so nothing is silently half-read. */
-export function parseSets(json: string | null): SetRecord[] | null {
+/** Every well-formed set in a stored list, and how many malformed ones were left out; null if it is not a list at all. */
+export function parseStoredSets(json: string | null): { sets: SetRecord[]; dropped: number } | null {
   if (!json) return null;
   let data: unknown;
   try {
@@ -41,24 +41,61 @@ export function parseSets(json: string | null): SetRecord[] | null {
     return null;
   }
   if (!Array.isArray(data)) return null;
-  const sets = data.map(parseSet);
-  return sets.some((set) => set === null) ? null : (sets as SetRecord[]);
+  const sets = data.map(parseSet).filter((set): set is SetRecord => set !== null);
+  return { sets, dropped: data.length - sets.length };
 }
 
-/** Every logged set of an exercise, oldest first; empty if none, or if storage is blocked. */
+/** A stored list of sets, or null if it is not one. One malformed set rejects the whole list, so an import is never silently half-read. */
+export function parseSets(json: string | null): SetRecord[] | null {
+  const parsed = parseStoredSets(json);
+  return parsed && parsed.dropped === 0 ? parsed.sets : null;
+}
+
+/** Every well-formed logged set of an exercise, oldest first; empty if none, or if storage is blocked. A malformed set is skipped, not the whole log. */
 export function loadHistory(exerciseName: string): SetRecord[] {
-  return load(historyKey(exerciseName), parseSets) ?? [];
+  return load(historyKey(exerciseName), parseStoredSets)?.sets ?? [];
+}
+
+/** The log as it was before the last save, so one bad write can be undone by hand. */
+const backupKey = (exerciseName: string) => `${historyKey(exerciseName)}:backup`;
+/** A stored log that could not be fully read, kept as it was before anything was written over it. */
+const corruptKey = (exerciseName: string, t: number) => `${historyKey(exerciseName)}:corrupt:${t}`;
+
+function setRaw(storageKey: string, value: string): boolean {
+  try {
+    localStorage.setItem(storageKey, value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const sameSet = (a: SetRecord, b: SetRecord) => a.side === b.side && a.startedAt === b.startedAt;
 const byStart = (a: SetRecord, b: SetRecord) => a.startedAt - b.startedAt;
 
-/** Add sets to an exercise's log, skipping any already in it. Returns how many were new, or null if the browser refused to store them. */
-export function addSets(exerciseName: string, sets: readonly SetRecord[]): number | null {
-  const existing = loadHistory(exerciseName);
-  const fresh = sets.filter((set) => !existing.some((old) => sameSet(old, set)));
+/**
+ * Add sets to an exercise's log, skipping any already in it and any malformed (a non-finite value
+ * would be stored as null and make the set unreadable). Returns how many were new, or null if
+ * nothing was stored: the browser refused, or the stored log is not a list of sets, which is never
+ * written over. A stored log with some unreadable sets is copied to a corrupt key before those sets
+ * are left out, and the previous log is kept under a backup key before every write.
+ */
+export function addSets(exerciseName: string, sets: readonly SetRecord[], now = Date.now()): number | null {
+  const key = historyKey(exerciseName);
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(key);
+  } catch {
+    return null; // storage blocked
+  }
+  const stored = raw === null ? { sets: [], dropped: 0 } : parseStoredSets(raw);
+  if (raw !== null && (!stored || stored.dropped > 0) && !setRaw(corruptKey(exerciseName, now), raw)) return null;
+  if (!stored) return null;
+  const existing = stored.sets;
+  const fresh = sets.filter((set) => parseSet(set) !== null && !existing.some((old) => sameSet(old, set)));
   if (fresh.length === 0) return 0;
-  return save(historyKey(exerciseName), [...existing, ...fresh].sort(byStart)) ? fresh.length : null;
+  if (raw !== null && !setRaw(backupKey(exerciseName), raw)) return null;
+  return save(key, [...existing, ...fresh].sort(byStart)) ? fresh.length : null;
 }
 
 export interface HistoryExport {

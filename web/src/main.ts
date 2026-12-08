@@ -9,8 +9,21 @@ import { PoseDetector, type Pose } from "./pose";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, frontier, plan, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
-import { buildSideModel, loadPlanSettings, savePlanSettings, type PlanSettings, type SideModel } from "./model/trainingModel";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import {
+  buildSideModel,
+  loadPlanSettings,
+  loadTodaySession,
+  plansExercise,
+  savePlanSettings,
+  saveTodaySession,
+  sessionCutoff,
+  todaysSession,
+  type PlanSettings,
+  type SideModel,
+  type TodaySession,
+} from "./model/trainingModel";
+import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
 import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
@@ -136,6 +149,10 @@ interface SidePlan {
   model: SideModel;
   plan: Plan;
   frontier: FrontierPoint[];
+  /** Today's session as planned before its first set, kept all day; null if today is off-plan. */
+  today: TodaySession | null;
+  /** This side's sets logged today. */
+  setsToday: number;
 }
 /** Each side's current plan, for sides with logged sets. */
 let sidePlans: SidePlan[] = [];
@@ -316,7 +333,25 @@ function logSet(set: SetRecord | null): void {
   const added = addSets(exercise.name, [set]);
   showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
   renderHistory();
-  updatePlans();
+  schedulePlans();
+}
+
+let plansScheduled = false;
+/**
+ * Re-plan once the page is idle rather than now: a set is logged from inside the camera's frame
+ * callback, and rebuilding the models and planning takes tens of milliseconds, which would stall
+ * frames just as the user is moving. Several sets ending together re-plan once. The next set
+ * cannot start before the set gap has passed, so its cutoff is ready in time.
+ */
+function schedulePlans(): void {
+  if (plansScheduled) return;
+  plansScheduled = true;
+  const run = () => {
+    plansScheduled = false;
+    updatePlans();
+  };
+  if ("requestIdleCallback" in window) requestIdleCallback(run, { timeout: 1000 });
+  else setTimeout(run, 0);
 }
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -326,23 +361,33 @@ const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.
 const nextSessionDate = (p: SidePlan) => (p.plan.next ? addDays(p.model.startDate, p.plan.next.dayOffset) : null);
 
 /**
- * Rebuild each side's model from the log and re-plan. A side whose next planned session is today
- * stops its sets at the planned cutoff; otherwise, training off-plan, at the default.
+ * Rebuild each side's model from the log and re-plan. A side with a session planned for today
+ * stops every set of it at the planned cutoff, as the plan stood before the day's first set
+ * (stored, so re-planning after each set only changes the days to come); otherwise, training
+ * off-plan or past the planned sets, at the default.
  */
 function updatePlans(): void {
+  if (!plansExercise(exercise)) {
+    sidePlans = [];
+    for (const side of SIDES) setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
+    renderPlan();
+    return;
+  }
   const sets = loadHistory(exercise.name);
   const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
   const now = new Date();
   sidePlans = [];
   for (const side of SIDES) {
     const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
-    const today = sameDay(model.startDate, now);
     if (model.sessions > 0) {
       const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
-      const entry = { side, model, plan: plan(input, config), frontier: frontier(input, FRONTIER_THRESHOLDS, config) };
-      sidePlans.push(entry);
-      const date = nextSessionDate(entry);
-      setTrackers[side].cutoff = today && date && sameDay(date, now) ? entry.plan.next!.prescription.cutoff : DEFAULT_SET_CONFIG.defaultCutoff;
+      const { plan: sidePlan, frontier: curve } = planAndFrontier(input, FRONTIER_THRESHOLDS, config);
+      const setsToday = sets.filter((s) => s.side === side && sameDay(new Date(s.startedAt), now)).length;
+      const today = todaysSession(loadTodaySession(exercise.name, side), model, sidePlan, setsToday, now);
+      // Until the first set is in, today's session follows the plan (and any change of settings).
+      if (setsToday === 0) saveTodaySession(exercise.name, side, today);
+      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, today, setsToday });
+      setTrackers[side].cutoff = sessionCutoff(today, setsToday, DEFAULT_SET_CONFIG.defaultCutoff);
     } else {
       setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
     }
@@ -398,7 +443,9 @@ function renderPlan(): void {
   if (sidePlans.length === 0) {
     const empty = document.createElement("p");
     empty.className = "meta";
-    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`;
+    empty.textContent = plansExercise(exercise)
+      ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
+      : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
     planSides.replaceChildren(empty);
     return;
   }
@@ -413,12 +460,18 @@ function renderPlan(): void {
       const next = document.createElement("div");
       next.className = "next";
       const date = nextSessionDate(entry);
-      next.textContent =
+      const upcoming =
         planSettings.weekdays.length === 0
           ? "Pick at least one day you can train."
           : !p.next || !date
             ? "Rest: fatigue is predicted to stay over your limit for the next two weeks."
             : `${upperFirst(describeDate(date))}: ${describePrescription(p.next.prescription)}`;
+      const { today, setsToday } = entry;
+      next.textContent = !today
+        ? upcoming
+        : setsToday < today.sets
+          ? `Today: set ${setsToday + 1} of ${today.sets}, ending each at ${percentText(today.cutoff)} velocity loss.${date && !sameDay(date, new Date()) ? ` Then ${upcoming[0].toLowerCase()}${upcoming.slice(1)}` : ""}`
+          : `Today's ${today.sets} sets are done. Next: ${upcoming}`;
       const meta = document.createElement("div");
       meta.className = "meta";
       meta.textContent = p.learning
@@ -431,7 +484,7 @@ function renderPlan(): void {
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
-      curve.innerHTML = curveSvg ? `<div class="meta">Best predicted adaptation at each fatigue limit</div>${curveSvg}` : "";
+      curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
       card.append(heading, next, meta, legend, forecast, curve);
       return card;
     }),
@@ -664,8 +717,26 @@ function downloadJson(data: unknown, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-/** Runs once per new camera frame. */
+/** Show an error that would otherwise pass unseen, and log it once per distinct message. */
+let lastReportedError: string | null = null;
+function reportError(error: unknown): void {
+  const message = errorMessage(error);
+  if (message !== lastReportedError) console.error(error);
+  lastReportedError = message;
+  const text = `Something went wrong: ${message}. Tracking continues; reload the page if it misbehaves.`;
+  setStatus(text, true);
+  showNotice(text, 8000);
+}
+
+window.addEventListener("error", (event) => reportError(event.error ?? event.message));
+window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+
+/** Runs once per new camera frame. A throw is shown, and the next frame is still requested. */
 function onFrame(): void {
+  runFrame(processFrame, reportError, () => video.requestVideoFrameCallback(onFrame));
+}
+
+function processFrame(): void {
   if (detector && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
     const now = performance.now();
     if (lastFrameAt) frameIntervalMs = frameIntervalMs ? frameIntervalMs * 0.9 + (now - lastFrameAt) * 0.1 : now - lastFrameAt;
@@ -692,7 +763,6 @@ function onFrame(): void {
     renderDebug();
     setStatus(statusText(pose !== null, now));
   }
-  video.requestVideoFrameCallback(onFrame);
 }
 
 function toggleSession(kind: Session["kind"]): void {

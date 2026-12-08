@@ -590,6 +590,21 @@ describe("angular-velocity limit and gap filling", () => {
   })();
   const sampleAt = (rep: RepSample[], t: number) => rep.find((s) => s.pose.t === t)!;
 
+  it.each([
+    ["at frame 40", 40],
+    ["mid-lift", -1],
+  ])("still counts the rep when the pose model returns NaN coordinates for one frame %s", (_name, at) => {
+    const i = at < 0 ? midLift : at;
+    const recording = edited(i, i, (frame) => {
+      frame.image!.forEach((p) => (p[0] = NaN));
+      frame.world!.forEach((p) => (p[0] = NaN));
+    });
+    const run = feed(new MotionTracker(curl), playback(recording), recording);
+    expect(run.history.right[i].updated).toBe(false);
+    expect(run.history.right.every((snap) => (snap.angle === null || Number.isFinite(snap.angle)) && Number.isFinite(snap.percent))).toBe(true);
+    expect(run.last.right.count).toBe(1);
+  });
+
   it("ignores a one-frame misread mid-rep, still counts the rep, and fills that frame in", () => {
     // Throw the wrist straight out from the elbow for one frame: the arm reads as straight, a jump of over 2000 degrees/s.
     const recording = edited(midLift, midLift, (frame, ids) => {

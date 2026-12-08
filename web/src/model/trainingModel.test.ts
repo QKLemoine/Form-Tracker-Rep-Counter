@@ -1,6 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SetRecord } from "../sets";
-import { DEFAULT_PLAN_SETTINGS, LEARNING_SESSIONS, buildSideModel, loadPlanSettings, loadVelocitySlope, modelDays, savePlanSettings } from "./trainingModel";
+import { DEFAULT_SET_CONFIG, SetTracker, type SetRecord } from "../sets";
+import { EXERCISES } from "../exercises";
+import type { RepVelocity } from "../velocity";
+import { DEFAULT_PLANNER_CONFIG, plan, type Plan } from "./planner";
+import {
+  DEFAULT_PLAN_SETTINGS,
+  LEARNING_SESSIONS,
+  buildSideModel,
+  loadPlanSettings,
+  loadTodaySession,
+  loadVelocitySlope,
+  modelDays,
+  plansExercise,
+  savePlanSettings,
+  saveTodaySession,
+  sessionCutoff,
+  todaysSession,
+  type TodaySession,
+} from "./trainingModel";
 
 /** A set on a given local date and hour, with reps slowing from `speed` by `drop` deg/s per rep. */
 function set(date: Date, speed: number, load: number | null, reps = 8, drop = 3, side: "left" | "right" = "right"): SetRecord {
@@ -134,5 +151,82 @@ describe("plan settings", () => {
     expect(loadPlanSettings()).toEqual({ threshold: 0.2, weekdays: [2], priorSessionsPerWeek: {} });
     localStorage.setItem("form-trainer:plan:v1", JSON.stringify({ threshold: 3, weekdays: [1] }));
     expect(loadPlanSettings()).toEqual(DEFAULT_PLAN_SETTINGS);
+  });
+});
+
+const repAt = (velocity: number): RepVelocity => ({
+  concentricMs: 800,
+  topHoldMs: 0,
+  eccentricMs: 1000,
+  romDegrees: 60,
+  meanConcentricVelocity: velocity,
+  peakConcentricVelocity: velocity * 1.3,
+  distalSpeed: null,
+});
+
+describe("today's session", () => {
+  // Eight past sessions, so the model is past learning, then today (day 18, a Friday).
+  const past = [0, 2, 4, 7, 9, 11, 14, 16].map((n) => set(day(n), 100, 10));
+  const sixAtTen = { next: { dayOffset: 0, prescription: { sets: 6, cutoff: 0.1 } } } as Plan;
+
+  it("cues every set of a 6 × 10% plan at 10%, though the plan moves on to tomorrow after set 1", () => {
+    let stored: TodaySession | null = null;
+    const log = [...past];
+    const tracker = new SetTracker("right");
+    for (let k = 0; k < 7; k++) {
+      const now = day(18, 9 + k);
+      const model = buildSideModel(log, "right", now);
+      // Before the first set, the plan for today is 6 × 10%; after it, the real re-plan starts from tomorrow.
+      const sidePlan = k === 0 ? sixAtTen : plan({ model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning }, DEFAULT_PLANNER_CONFIG);
+      if (k > 0) expect(model.startDate.getDate()).toBe(day(19).getDate());
+      const today = todaysSession(stored, model, sidePlan, k, now);
+      if (k === 0) stored = today;
+      expect(today).toEqual({ day: "2026-11-20", sets: 6, cutoff: 0.1 });
+      tracker.cutoff = sessionCutoff(today, k, DEFAULT_SET_CONFIG.defaultCutoff);
+      // Past the planned six, sets are off-plan and stop at the default.
+      expect(tracker.cutoff).toBe(k < 6 ? 0.1 : DEFAULT_SET_CONFIG.defaultCutoff);
+      // Reps slow 2% each: the stop cue comes at 10% loss, not 25%.
+      const t = now.getTime();
+      const stops = Array.from({ length: 16 }, (_, i) => tracker.addRep(repAt(100 - 2 * i), t + i * 3000, 10).stop);
+      expect(stops.indexOf(true)).toBe(k < 6 ? 6 : 14);
+      log.push(tracker.end()!);
+    }
+  });
+
+  it("follows the plan until the first set, and forgets another day's session", () => {
+    const model = buildSideModel(past, "right", day(18, 9));
+    const yesterday: TodaySession = { day: "2026-11-19", sets: 6, cutoff: 0.1 };
+    expect(todaysSession(yesterday, model, null, 0, day(18, 9))).toBeNull();
+    expect(todaysSession(yesterday, model, sixAtTen, 2, day(18, 9))).toBeNull();
+    const later = { next: { dayOffset: 2, prescription: { sets: 6, cutoff: 0.1 } } } as Plan;
+    expect(todaysSession(null, model, later, 0, day(18, 9))).toBeNull();
+    expect(sessionCutoff(null, 0, 0.25)).toBe(0.25);
+  });
+
+  describe("storage", () => {
+    beforeEach(() => {
+      const items = new Map<string, string>();
+      vi.stubGlobal("localStorage", { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v) });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("round-trips per exercise and side, and rejects malformed entries", () => {
+      const session: TodaySession = { day: "2026-11-20", sets: 6, cutoff: 0.1 };
+      saveTodaySession("bicep_curl", "right", session);
+      expect(loadTodaySession("bicep_curl", "right")).toEqual(session);
+      expect(loadTodaySession("bicep_curl", "left")).toBeNull();
+      saveTodaySession("bicep_curl", "right", null);
+      expect(loadTodaySession("bicep_curl", "right")).toBeNull();
+      localStorage.setItem("form-trainer:today:v1:bicep_curl:left", JSON.stringify({ ...session, cutoff: 25 }));
+      expect(loadTodaySession("bicep_curl", "left")).toBeNull();
+    });
+  });
+});
+
+describe("plansExercise", () => {
+  it("keeps experimental exercises (squat) out of planning", () => {
+    expect(plansExercise(EXERCISES.squat)).toBe(false);
+    expect(plansExercise(EXERCISES.bicep_curl)).toBe(true);
+    for (const exercise of Object.values(EXERCISES)) expect(plansExercise(exercise)).toBe(!exercise.experimental);
   });
 });

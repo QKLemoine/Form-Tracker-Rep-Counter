@@ -25,7 +25,7 @@ import { dayKey, referenceLoad } from "../history";
 import { baselineVelocity, setDoses, type SetRecord } from "../sets";
 import { load, save } from "../storage";
 import { FitnessFatigueModel, type TrainingDose } from "./fitnessFatigue";
-import { DOSE_SCALE, LEARNING_PRESCRIPTION, prescriptionDose, spreadWeekdays } from "./planner";
+import { DOSE_SCALE, LEARNING_PRESCRIPTION, prescriptionDose, spreadWeekdays, type Plan, type Prescription } from "./planner";
 
 /** Rep-to-rep speed noise as a fraction of speed, for a side-on camera; R is this squared times speed squared. */
 const READINESS_NOISE = 0.08;
@@ -94,7 +94,11 @@ const parseDay = (day: string) => {
   const [y, m, d] = day.split("-").map(Number);
   return new Date(y, m - 1, d);
 };
-const daysBetween = (a: string, b: string) => Math.round((parseDay(b).getTime() - parseDay(a).getTime()) / 864e5);
+/** Days since 1970 of a local calendar day, so two days' difference is the days between them. */
+const dayNumber = (day: string) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return Date.UTC(y, m - 1, d) / 864e5;
+};
 
 /** One side's log as training days, oldest first. */
 export function modelDays(sets: readonly SetRecord[], side: SetRecord["side"]): ModelDay[] {
@@ -104,10 +108,13 @@ export function modelDays(sets: readonly SetRecord[], side: SetRecord["side"]): 
   for (const set of own) byDay.set(dayKey(set.startedAt), [...(byDay.get(dayKey(set.startedAt)) ?? []), set]);
   const days = [...byDay].map(([day, daySets]) => {
     const working = firstWorkingIndex(daySets);
-    return { day, daySets, first: daySets[working], fresh: daySets.slice(0, working + 1) };
+    return { day, dayNumber: dayNumber(day), daySets, first: daySets[working], fresh: daySets.slice(0, working + 1) };
   });
-  return days.map(({ day, daySets, first }) => {
-    const window = days.filter((d) => d.day <= day && daysBetween(d.day, day) < SLOPE_WINDOW_DAYS).flatMap((d) => d.fresh);
+  // Days are oldest first, so each day's slope window starts at or after the previous day's.
+  let windowStart = 0;
+  return days.map(({ day, dayNumber: today, daySets, first }, i) => {
+    while (today - days[windowStart].dayNumber >= SLOPE_WINDOW_DAYS) windowStart += 1;
+    const window = days.slice(windowStart, i + 1).flatMap((d) => d.fresh);
     const slope = loadVelocitySlope(window);
     const speed = baselineVelocity(first.reps)!;
     const offRef = first.load !== null && reference !== null && first.load !== reference;
@@ -187,6 +194,13 @@ export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side
   };
 }
 
+/**
+ * Whether the planner plans this exercise. An experimental one is not: its velocity is not yet
+ * measured on the right phase or view (squat, audit A-09), so a model of it would learn from
+ * wrong readings.
+ */
+export const plansExercise = (exercise: { experimental?: boolean }): boolean => !exercise.experimental;
+
 export interface PlanSettings {
   /** Highest fatigue effect allowed, as a fraction of baseline readiness. */
   threshold: number;
@@ -218,3 +232,45 @@ function parseSettings(json: string | null): PlanSettings | null {
 
 export const loadPlanSettings = (): PlanSettings => load(settingsKey, parseSettings) ?? DEFAULT_PLAN_SETTINGS;
 export const savePlanSettings = (settings: PlanSettings): boolean => save(settingsKey, settings);
+
+/** Today's planned session for one side, as the plan stood before its first set. */
+export interface TodaySession extends Prescription {
+  /** The day it is for (dayKey). */
+  day: string;
+}
+
+/**
+ * Today's session, which every set of it is cued against. Before the day's first set it is
+ * whatever the plan has for today, or null if the plan is not to train today. Once a set is in,
+ * the model has moved on to tomorrow and so has the plan, but today's session stays what it was
+ * (`stored`): re-planning only changes the days to come. A stored session from another day is
+ * ignored.
+ */
+export function todaysSession(stored: TodaySession | null, model: SideModel, sidePlan: Plan | null, setsToday: number, now: Date): TodaySession | null {
+  const today = dayKey(now.getTime());
+  if (setsToday > 0) return stored?.day === today ? stored : null;
+  const next = sidePlan?.next;
+  if (!next || dayKey(addDays(model.startDate, next.dayOffset).getTime()) !== today) return null;
+  return { day: today, sets: next.prescription.sets, cutoff: next.prescription.cutoff };
+}
+
+/** The cutoff the next set stops at: today's session's until all its sets are done, otherwise `fallback`. */
+export const sessionCutoff = (session: TodaySession | null, setsToday: number, fallback: number): number =>
+  session && setsToday < session.sets ? session.cutoff : fallback;
+
+const todayKey = (exerciseName: string, side: SetRecord["side"]) => `form-trainer:today:v1:${exerciseName}:${side}`;
+
+function parseTodaySession(json: string | null): TodaySession | null {
+  if (!json) return null;
+  try {
+    const { day, sets, cutoff } = JSON.parse(json) as Record<string, unknown>;
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    if (!Number.isInteger(sets) || (sets as number) <= 0 || typeof cutoff !== "number" || !(cutoff > 0 && cutoff < 1)) return null;
+    return { day, sets: sets as number, cutoff };
+  } catch {
+    return null;
+  }
+}
+
+export const loadTodaySession = (exerciseName: string, side: SetRecord["side"]): TodaySession | null => load(todayKey(exerciseName, side), parseTodaySession);
+export const saveTodaySession = (exerciseName: string, side: SetRecord["side"], session: TodaySession | null): boolean => save(todayKey(exerciseName, side), session);
