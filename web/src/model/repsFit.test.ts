@@ -27,6 +27,8 @@ interface User {
   lossPerRep: number;
   noise: number;
   pastCue: number;
+  /** If set, reps past the cue vary from set to set instead: one more with this chance, and a second with it again. */
+  pastCueChance?: number;
 }
 
 /** One set through the real SetTracker, the stop cue at `cutoff`. */
@@ -34,8 +36,9 @@ function performSet(user: User, cutoff: number, start: number, rng: Rng, load = 
   const tracker = new SetTracker("right");
   tracker.calibrated = true;
   tracker.cutoff = cutoff;
+  const pastCue = user.pastCueChance === undefined ? user.pastCue : rng.uniform() < user.pastCueChance ? (rng.uniform() < user.pastCueChance ? 2 : 1) : 0;
   let extra = -1;
-  for (let i = 0; i < 80 && extra < user.pastCue; i++) {
+  for (let i = 0; i < 80 && extra < pastCue; i++) {
     const velocity = 300 * Math.max(0.05, 1 - user.lossPerRep * i) * (1 + user.noise * rng.normal());
     const { stop } = tracker.addRep(rep(velocity), start + i * 3000, load);
     if (extra >= 0 || stop) extra += 1;
@@ -142,6 +145,24 @@ describe("reps-to-cutoff fitted from the log (audit A-05)", () => {
     // The plan's own first-week dose is counted with the fitted doses.
     const firstWeek = result.best.candidate.days.slice(0, 7).reduce((sum, day) => sum + (day ? plannedDose(day, config).fatigue : 0), 0);
     expect(result.best.firstWeekDose).toBeCloseTo(firstWeek);
+  });
+
+  it("predicts a cutoff from the sets logged at it once there are enough, not from a line fitted mostly at another", () => {
+    // How far past the cue this user goes varies from set to set (0, 1 or 2 reps). The line's
+    // median overshoot misses the long sets, which weigh most on short 10% sets.
+    const user: User = { lossPerRep: 0.03, noise: 0.03, pastCue: 0, pastCueChance: 0.5 };
+    const rng = new Rng(8);
+    const learning = logSessions(user, 6, 3, 0.25, rng);
+    const atTen = logSessions(user, 3, 3, 0.1, rng).map((set) => ({ ...set, startedAt: set.startedAt + 21 * DAY, endedAt: set.endedAt + 21 * DAY }));
+    const log = [...learning, ...atTen];
+    const fit = fitRepsAtCutoff(log, "right")!;
+    expect(fit.atCutoff.size).toBe(2);
+    const reference = referenceLoad(log);
+    const p = { sets: 3, cutoff: 0.1 };
+    const done = realisedFatigue(user, p, reference, rng, 40);
+    expect(Math.abs(plannedDose(p, doseHooks(log, "right")).fatigue / done - 1)).toBeLessThan(0.1);
+    // Read off the 25% sets' line alone, the same sessions come out well under what is done.
+    expect(plannedDose(p, doseHooks(learning, "right")).fatigue / done).toBeLessThan(0.9);
   });
 
   it("caps the predicted reps at the reps the user says they could do", () => {

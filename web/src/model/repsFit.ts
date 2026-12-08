@@ -19,11 +19,20 @@
  * worth of loss. Sets logged at one cutoff therefore predict the others, on the assumption that
  * speed falls about linearly through a set: in simulation (repsFit.test.ts) the predicted session
  * dose is within 10% of what is done at the cutoff logged, and within 15% at cutoffs never
- * logged, where short, noisy sets overshoot the cue a little more. As the plan's cutoffs are
- * logged, they join the fit. Where the user has tapped reps in reserve (sets.ts
- * `rir`), reps plus reps in reserve is how many they could have done; a set that ended in a
- * failed rep had none left. The median of those caps the predicted reps, since no set can run past
- * failure. "4 or more" says too little to use.
+ * logged, where short, noisy sets overshoot the cue a little more.
+ *
+ * The line is only as good as its two medians, though. How far a user goes past the cue varies
+ * from set to set, and the median overshoot misses the sets that run long, which weigh most on
+ * short sets: with the log mostly at the learning sessions' 25%, the line underrated the plan's
+ * 10% sessions by 10-15% in simulation, more with noisy reps (closedLoop.slow.test.ts). So once
+ * MIN_FIT_SETS sets have been logged at a cutoff, that cutoff is predicted from them alone: the
+ * mean of their reps and of their final velocity loss, read the same way as the logged doses. The
+ * mean, not the median, since a session's dose adds up its sets, and at a low cutoff noise makes
+ * a few sets run long. The line still predicts cutoffs with fewer sets.
+ *
+ * Where the user has tapped reps in reserve (sets.ts `rir`), reps plus reps in reserve is how
+ * many they could have done; a set that ended in a failed rep had none left. The median of those
+ * caps the predicted reps, since no set can run past failure. "4 or more" says too little to use.
  *
  * Only sets whose stop cue was showing (they carry a `cutoff`), that did not end in a failed rep,
  * with at least three reps and at about the user's usual load, are fitted: the planner's
@@ -56,13 +65,23 @@ export interface RepsFit {
   repsToFailure: number | null;
   /** Sets the fit is from. */
   sets: number;
+  /**
+   * Per cutoff with at least MIN_FIT_SETS fitted sets (keyed by cutoffKey): the mean reps of
+   * those sets and their mean final velocity loss.
+   */
+  atCutoff: ReadonlyMap<number, { reps: number; loss: number }>;
 }
+
+/** A cutoff as a map key, so the same cutoff read back from storage finds its sets. */
+const cutoffKey = (cutoff: number): number => Math.round(cutoff * 1000);
 
 const median = (values: readonly number[]): number => {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = sorted.length >> 1;
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
+
+const mean = (values: readonly number[]): number => values.reduce((sum, v) => sum + v, 0) / values.length;
 
 /** One side's reps-to-cutoff, or null while its log has too few usable sets. */
 export function fitRepsAtCutoff(sets: readonly SetRecord[], side: SetRecord["side"]): RepsFit | null {
@@ -83,17 +102,27 @@ export function fitRepsAtCutoff(sets: readonly SetRecord[], side: SetRecord["sid
     .filter(atUsualLoad)
     .flatMap((set) => (set.failed ? [set.reps.length] : set.rir !== undefined && set.rir < RIR_MAX ? [set.reps.length + set.rir] : []));
   const repsToFailure = capacities.length >= MIN_FAILURE_SETS ? median(capacities) : null;
-  return { lossPerRep, extraReps, repsToFailure, sets: fitted.length };
+  const byCutoff = new Map<number, SetRecord[]>();
+  for (const { set } of fitted) byCutoff.set(cutoffKey(set.cutoff!), [...(byCutoff.get(cutoffKey(set.cutoff!)) ?? []), set]);
+  const atCutoff = new Map(
+    [...byCutoff]
+      .filter(([, logged]) => logged.length >= MIN_FIT_SETS)
+      .map(([key, logged]) => [key, { reps: mean(logged.map((set) => set.reps.length)), loss: mean(logged.map((set) => set.velocityLoss)) }] as const),
+  );
+  return { lossPerRep, extraReps, repsToFailure, sets: fitted.length, atCutoff };
 }
 
-/** Reps a set stopped at `cutoff` lasts, by the fit. */
+/** Reps a set stopped at `cutoff` lasts, by the fit: the sets logged at that cutoff if there are enough, otherwise the line. */
 export function fittedRepsAtCutoff(fit: RepsFit, cutoff: number): number {
-  const reps = Math.round(1 + cutoff / fit.lossPerRep + fit.extraReps);
+  const logged = fit.atCutoff.get(cutoffKey(cutoff));
+  const reps = Math.round(logged ? logged.reps : 1 + cutoff / fit.lossPerRep + fit.extraReps);
   return Math.max(MIN_REPS, Math.min(reps, fit.repsToFailure ?? MAX_REPS, MAX_REPS));
 }
 
 /** Velocity loss a set stopped at `cutoff` ends at, by the fit. */
 export function fittedLossAtCutoff(fit: RepsFit, cutoff: number): number {
+  const logged = fit.atCutoff.get(cutoffKey(cutoff));
+  if (logged && fittedRepsAtCutoff(fit, cutoff) === Math.round(logged.reps)) return Math.min(1, logged.loss);
   return Math.min(1, (fittedRepsAtCutoff(fit, cutoff) - 1) * fit.lossPerRep);
 }
 
