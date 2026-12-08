@@ -1,40 +1,50 @@
-/* One style system: spacing, type and colour tokens, three button variants, cards and notices. */
+/* One style system: a light, warm shell with one teal accent; the camera stage stays dark. */
 :root {
   --s1: 4px;
   --s2: 8px;
   --s3: 12px;
   --s4: 16px;
-  --s5: 24px;
-  --s6: 32px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
 
-  --t-caption: 0.75rem; /* 12 */
-  --t-meta: 0.875rem; /* 14 */
-  --t-body: 1rem; /* 16 */
-  --t-title: 1.25rem; /* 20 */
-  --t-display: 1.75rem; /* 28 */
+  --t-caption: 13px;
+  --t-meta: 15px;
+  --t-body: 17px;
+  --t-title: 20px;
+  --t-page: 28px;
+  --t-stat: 48px;
 
-  --bg: #111418;
-  --surface: #1b1f25;
-  --surface-2: #2f353d;
-  --border: #5b636d;
-  --card-border: #2f353d;
-  --fg: #e8eaed;
-  --muted: #a3a9b0;
-  --disabled: #7d848c;
-  --accent: #4cc38a;
-  --on-accent: #0b1a12;
-  --danger: #f28b82;
+  --bg: #f4f2ee;
+  --surface: #ffffff;
+  --surface-2: #efede8;
+  --fg: #1b1f1e;
+  --muted: #5b635f;
+  --disabled: #8c9196;
+  --accent: #00796b;
+  --accent-soft: #cdebe5;
+  --on-accent: #ffffff;
+  --control-line: #767d79;
+  --left: #2f5fd0;
+  --right: #8a5a00;
+  --danger: #b3261e;
   --stop: #d93025;
-  --warn: #f6c26b;
-  --info: #8ab4f8;
-  --fatigue: #f6a04d;
-  --adaptation: #4cc38a;
-  --line: #5f6670;
+  --warn-fg: #8a5a00;
+  --warn-bg: #fdf1d6;
+  --info-bg: #e6f0ef;
+  --danger-bg: #fbe4e2;
+  --fatigue: #d9822b;
+  --adaptation: var(--accent);
 
-  --radius-control: 12px;
-  --radius-card: 16px;
+  --radius-card: 24px;
+  --radius-input: 14px;
+  --radius-stage: 28px;
   --control-h: 48px;
-  color-scheme: dark;
+  --shadow: 0 1px 2px rgb(27 31 30 / 0.06), 0 4px 16px rgb(27 31 30 / 0.06);
+  --nav-h: 64px;
+  --page-pad: 20px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  color-scheme: light;
 }
 
 * {
@@ -45,9 +55,17 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: var(--t-body);
+  font-weight: 400;
   line-height: 1.4;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
 }
 
 .sr-only {
@@ -63,117 +81,238 @@ body {
   display: none !important;
 }
 
-/* ---- Layout: one column; the stage may be wider than the controls under it. ---- */
+/* ---- Shell: wordmark, the Train page, views over it, and the tab bar ---- */
 
 .app-header {
   display: flex;
   align-items: center;
+  justify-content: center;
   min-height: 44px;
-  max-width: 960px;
-  margin: 0 auto;
-  padding: env(safe-area-inset-top) var(--s4) 0;
+  padding: env(safe-area-inset-top) var(--page-pad) 0;
 }
 
 .app-header h1 {
-  margin: 0;
   font-size: var(--t-body);
   font-weight: 600;
 }
 
-/* Once the camera runs, the stage gets the header's space. */
-body.running .app-header {
-  display: none;
-}
-
-main {
+.train {
   max-width: 960px;
   margin: 0 auto;
-  padding: var(--s2) var(--s4) max(var(--s4), env(safe-area-inset-bottom));
+  padding: var(--s2) var(--page-pad) calc(var(--nav-h) + var(--s4) + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--s5);
+  gap: var(--s3);
 }
 
-body.running main {
-  padding-top: max(var(--s4), env(safe-area-inset-top));
-}
-
-.group {
+.column {
   width: 100%;
+  max-width: 560px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--s2);
+  gap: var(--s3);
 }
 
-.group > :not(.stage) {
+.setup-card {
   width: 100%;
   max-width: 560px;
 }
 
 .card {
   background: var(--surface);
-  border: 1px solid var(--card-border);
   border-radius: var(--radius-card);
-  padding: var(--s4);
+  padding: var(--s5);
+  box-shadow: var(--shadow);
 }
 
 .card-title {
-  margin: 0;
   font-size: var(--t-title);
   font-weight: 600;
 }
 
+.hero-title,
+.page-title {
+  font-size: var(--t-page);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
 .caption {
-  margin: 0;
   color: var(--muted);
   font-size: var(--t-caption);
 }
 
-/* ---- Controls: secondary (default), primary, quiet; active for Cancel and recording. ---- */
-
-button,
-select,
-input[type="number"] {
-  font: inherit;
-  font-weight: 600;
-  color: var(--fg);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  padding: 0 var(--s4);
-  min-height: var(--control-h);
-  transition:
-    background-color 150ms,
-    color 150ms;
+/* Plan and History are full-height views over Train, which stays rendered underneath (its video drives the frame loop). */
+.view {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  animation: view-in 180ms var(--ease);
 }
 
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.view-body {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + var(--s6)) var(--page-pad) calc(var(--nav-h) + var(--s8) + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.page-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin-bottom: var(--s2);
+}
+
+.page-subtitle {
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+
+.tabbar {
+  position: fixed;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--nav-h) + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--surface);
+  box-shadow: 0 -1px 0 rgb(27 31 30 / 0.08), 0 -4px 16px rgb(27 31 30 / 0.04);
+}
+
+.tab {
+  min-height: var(--nav-h);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-weight: 500;
+}
+
+.tab-pill {
+  width: 56px;
+  height: 32px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  transition: background-color 150ms var(--ease);
+}
+
+.tab svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tab-label {
+  font-size: var(--t-caption);
+  line-height: 1.2;
+}
+
+.tab[aria-current="page"] {
+  color: var(--fg);
+}
+
+.tab[aria-current="page"] .tab-pill {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tab[aria-current="page"] .tab-label {
+  font-weight: 600;
+}
+
+.tab:focus-visible {
+  outline-offset: -4px;
+}
+
+/* ---- Controls: tonal (default), primary, quiet; active for Cancel and recording ---- */
+
 button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: 999px;
+  padding: 0 var(--s5);
+  min-height: var(--control-h);
   cursor: pointer;
+  line-height: 1.2;
+  transition:
+    background-color 150ms var(--ease),
+    color 150ms var(--ease);
 }
 
 button.primary {
   background: var(--accent);
-  border-color: var(--accent);
   color: var(--on-accent);
 }
 
 button.quiet {
   background: none;
-  border-color: transparent;
-  color: var(--muted);
+  color: var(--accent);
+  font-weight: 500;
+  padding-inline: var(--s3);
 }
 
 button.active {
   background: var(--danger);
-  border-color: var(--danger);
-  color: #2a0d0a;
+  color: #fff;
 }
 
 button:disabled {
+  background: var(--surface-2);
   color: var(--disabled);
   cursor: not-allowed;
+}
+
+select,
+input[type="number"] {
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1.5px solid var(--control-line);
+  border-radius: var(--radius-input);
+  padding: 0 var(--s4);
+  min-height: var(--control-h);
+  min-width: 0;
+}
+
+select {
+  appearance: none;
+  padding-right: 40px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235b635f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 20px;
 }
 
 button:focus-visible,
@@ -190,28 +329,36 @@ summary:focus-visible {
   gap: var(--s2);
 }
 
-/* ---- Notices: one component, three variants. ---- */
+.button-row button {
+  padding-inline: var(--s3);
+}
+
+.debug .button-row button,
+.tools-row button {
+  font-size: var(--t-meta);
+}
+
+/* ---- Notices: soft tinted cards, three tones ---- */
 
 .notice,
 .status.error {
-  margin: 0;
-  padding: var(--s2) var(--s3);
-  border-radius: var(--radius-control);
-  border-left: 3px solid var(--tone);
-  background: color-mix(in srgb, var(--tone) 14%, var(--surface));
+  padding: var(--s3) var(--s4);
+  border-radius: 16px;
+  background: var(--info-bg);
   color: var(--fg);
   font-size: var(--t-meta);
   text-align: left;
-  --tone: var(--info);
 }
 
 .notice.warn {
-  --tone: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
 }
 
 .notice.danger,
 .status.error {
-  --tone: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 /* ---- Before the camera starts ---- */
@@ -219,18 +366,43 @@ summary:focus-visible {
 .setup-card {
   display: flex;
   flex-direction: column;
-  gap: var(--s3);
+  gap: var(--s5);
 }
 
 .setup-steps {
   margin: 0;
-  padding-left: 1.4em;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s4);
+  color: var(--muted);
+}
+
+.setup-steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: var(--s3);
+  align-items: start;
+}
+
+.setup-steps li::before {
+  content: counter(step);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--t-meta);
+  font-weight: 600;
 }
 
 .setup-card .caption {
+  margin-top: calc(-1 * var(--s2));
   text-align: center;
 }
 
@@ -238,10 +410,11 @@ summary:focus-visible {
 
 .stage {
   position: relative;
-  background: #000;
-  border-radius: var(--radius-control);
+  background: #111413;
+  border-radius: var(--radius-stage);
   overflow: hidden;
   container-type: size;
+  color: #fff;
 }
 
 .stage video,
@@ -264,26 +437,31 @@ summary:focus-visible {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 4px var(--stop);
+  box-shadow: inset 0 0 0 5px var(--stop);
   pointer-events: none;
 }
 
 .hud {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
   pointer-events: none;
 }
 
-/* Each body side has its own colour, shared by its panel, its bar and the limb drawn on the video. */
+/* Each body side has its own colour: deep on the light shell, bright on the dark video. */
 [data-side="left"] {
-  --side: #6cb6ff;
+  --side: var(--left);
 }
 
 [data-side="right"] {
-  --side: #ffd166;
+  --side: var(--right);
+}
+
+.stage [data-side="left"] {
+  --side: #8ab4f8;
+}
+
+.stage [data-side="right"] {
+  --side: #fdd663;
 }
 
 /* A side whose joints the camera can't see. */
@@ -291,46 +469,90 @@ summary:focus-visible {
   opacity: 0.35;
 }
 
-.panels {
-  display: flex;
-  background: linear-gradient(rgb(0 0 0 / 0.6), transparent);
-  text-shadow: 0 1px 6px rgb(0 0 0 / 0.9);
-}
-
+/* One dark translucent panel per side, in its top corner. */
 .panel {
-  flex: 1;
-  min-width: 0;
+  position: absolute;
+  top: var(--s2);
+  width: min(calc(50% - 12px), 320px);
+  padding: var(--s2) 6px var(--s3);
+  overflow: hidden;
+  border-radius: 20px;
+  background: rgb(17 20 19 / 0.6);
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  padding: var(--s2) var(--s3) var(--s4);
-  transition: background-color 150ms;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+}
+
+.panel[data-side="left"] {
+  left: var(--s2);
 }
 
 .panel[data-side="right"] {
-  align-items: flex-end;
-  text-align: right;
+  right: var(--s2);
 }
 
 .panel-name {
   color: var(--side);
-  font-weight: 700;
   font-size: var(--t-meta);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-weight: 600;
+}
+
+/* The rep count inside a ring whose arc is the current rep's progress. */
+.ring {
+  position: relative;
+  width: min(100%, 168px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+
+.ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke-width: 9;
+}
+
+.ring-track {
+  stroke: rgb(255 255 255 / 0.22);
+}
+
+.ring-arc {
+  stroke: var(--side);
+  stroke-linecap: round;
+  stroke-dasharray: 0 100;
+}
+
+.ring-arc.empty {
+  stroke-opacity: 0;
+}
+
+/* The top of the rep has registered; lowering back to rest will count it. */
+.ring-arc.peaked {
+  stroke: #fff;
 }
 
 .reps {
-  font-size: clamp(64px, 30cqw, 160px);
+  position: relative;
+  font-size: clamp(72px, 28cqw, 7rem);
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 .velocity {
-  font-size: clamp(20px, 8cqw, 40px);
+  font-size: clamp(17px, 7cqw, 32px);
   font-weight: 700;
-  line-height: 1.1;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -356,46 +578,24 @@ summary:focus-visible {
 
 .match {
   font-size: clamp(13px, 4cqw, 18px);
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+  color: rgb(255 255 255 / 0.85);
 }
 
 /* Calibrating / not visible / stop all use this one slot. */
 .side-note {
   margin-top: var(--s1);
   padding: 2px var(--s2);
+  white-space: nowrap;
   border-radius: 999px;
   background: rgb(0 0 0 / 0.55);
-  color: var(--fg);
   font-size: clamp(13px, 4cqw, 18px);
   font-weight: 600;
-  text-shadow: none;
 }
 
 .side-note:empty {
   display: none;
-}
-
-/* Velocity loss has reached the cutoff: the whole half turns solid red. */
-.panel.stop {
-  background: var(--stop);
-  color: #fff;
-  text-shadow: none;
-}
-
-.panel.stop .panel-name {
-  color: #fff;
-}
-
-.panel.stop .side-note {
-  margin-top: var(--s2);
-  padding: 0;
-  background: none;
-  color: #fff;
-  font-size: clamp(28px, 12cqw, 64px);
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  line-height: 1.05;
 }
 
 /* "turn side-on" is guidance, not a reading: the neutral pill, in the speed slot. */
@@ -405,60 +605,43 @@ summary:focus-visible {
   padding: 2px var(--s2);
   border-radius: 999px;
   background: rgb(0 0 0 / 0.55);
-  font-size: clamp(16px, 5cqw, 24px);
+  font-size: clamp(14px, 4.5cqw, 22px);
   font-weight: 600;
-  text-shadow: none;
   white-space: nowrap;
 }
 
-.bars {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s1);
-  padding: var(--s2) var(--s3) var(--s3);
-  background: linear-gradient(transparent, rgb(0 0 0 / 0.6));
-}
-
-.bar {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-}
-
-.bar-name {
-  width: 1em;
-  color: var(--side);
-  font-size: var(--t-meta);
-  font-weight: 700;
-}
-
-.bar-track {
-  flex: 1;
-  height: 14px;
-  border-radius: 7px;
-  overflow: hidden;
-  background: rgb(95 102 112 / 0.6);
-}
-
-.bar-fill {
-  height: 100%;
-  width: 0;
-  background: var(--side);
-}
-
-/* The top of the rep has registered; lowering back to rest will count it. */
-.bar-fill.peaked {
-  background: #fff;
-}
-
-.bar-fill.stop {
+/* Velocity loss has reached the cutoff: the panel turns solid red at once, with the word. */
+.panel.stop {
   background: var(--stop);
+}
+
+.panel.stop .panel-name,
+.panel.stop .match {
+  color: #fff;
+}
+
+.panel.stop .ring-track {
+  stroke: rgb(255 255 255 / 0.35);
+}
+
+.panel.stop .ring-arc {
+  stroke: #fff;
+}
+
+.panel.stop .side-note {
+  margin-top: var(--s2);
+  padding: 0;
+  background: none;
+  color: #fff;
+  font-size: clamp(28px, 12cqw, 56px);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.05;
 }
 
 /* ---- Under the stage: state, then events, then this set's controls ---- */
 
 .status {
-  margin: 0;
   color: var(--muted);
   font-size: var(--t-meta);
   text-align: center;
@@ -471,7 +654,7 @@ summary:focus-visible {
 .rir-prompts {
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s3);
 }
 
 .rir-prompts:empty {
@@ -481,22 +664,37 @@ summary:focus-visible {
 .rir-prompt {
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
-  padding: var(--s3);
+  gap: var(--s3);
+  padding: var(--s4) var(--s5);
 }
 
 .rir-question {
-  margin: 0;
+  font-size: var(--t-title);
   font-weight: 600;
 }
 
-.rir-question .side-name {
-  color: var(--side);
+.side-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--muted);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.side-name::before,
+.side-dot::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--side);
+  flex: none;
 }
 
 .rir-choices {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: var(--s2);
 }
 
@@ -507,18 +705,27 @@ summary:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.rir-choices button.skip {
-  color: var(--muted);
-  font-size: var(--t-meta);
+.rir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-block: calc(-1 * var(--s2)) calc(-1 * var(--s3));
 }
 
-.set-row {
+.rir-head .skip {
+  margin-right: calc(-1 * var(--s3));
+}
+
+/* This set: what it is (title, exercise), the weight, and the one action mid-set. */
+.set-card {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: var(--s2);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s3) var(--s4);
 }
 
-.set-row #exercise {
+.set-card .weight,
+.set-card #end-set {
   grid-column: 1 / -1;
 }
 
@@ -526,194 +733,375 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  font-weight: 600;
+  color: var(--muted);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.weight span {
+  min-width: 4.5em;
 }
 
 .weight input {
   width: 0;
   flex: 1;
-  min-width: 4.5em;
   font-variant-numeric: tabular-nums;
 }
 
 .weight select {
-  padding-inline: var(--s3);
+  flex: none;
 }
 
-@media (min-width: 700px) {
-  .set-row {
-    grid-template-columns: 1fr auto auto;
-  }
-
-  .set-row #exercise {
-    grid-column: auto;
-  }
-
-  .weight input {
-    width: 5.5em;
-    flex: none;
-  }
+/* End set only means something once the camera runs. */
+body:not(.running) #end-set {
+  display: none;
 }
 
-/* Camera setup steps and the rare camera tools, one disclosure. */
+/* Camera setup steps and the rare camera tools, one disclosure card. */
 .setup-guide {
-  color: var(--muted);
-  font-size: var(--t-meta);
+  padding-block: var(--s1);
 }
 
-.setup-guide summary {
+.setup-guide[open] {
+  padding-bottom: var(--s5);
+}
+
+.setup-guide summary,
+.plan-details summary {
   min-height: var(--control-h);
   display: flex;
   align-items: center;
-  justify-content: center;
   cursor: pointer;
-  font-weight: 600;
+  list-style: none;
+}
+
+.setup-guide summary {
+  justify-content: space-between;
+  font-weight: 500;
+}
+
+.setup-guide summary::-webkit-details-marker,
+.plan-details summary::-webkit-details-marker {
+  display: none;
+}
+
+/* A chevron: right when closed, down when open. */
+.setup-guide summary::after,
+.plan-details summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  margin-inline: 6px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 150ms var(--ease);
+}
+
+.setup-guide[open] summary::after,
+.plan-details[open] summary::after {
+  transform: rotate(45deg);
 }
 
 .setup-guide .setup-steps {
-  margin-bottom: var(--s3);
+  margin: var(--s2) 0 var(--s5);
+  font-size: var(--t-meta);
 }
 
+/* Three equal tiles: icon over label. */
 .tools-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--s2);
 }
 
-.tools-row button {
-  padding-inline: var(--s2);
-  font-size: var(--t-meta);
-  line-height: 1.2;
-}
-
-/* ---- Between sessions: Plan | History ---- */
-
-/* Two segments, each its own bordered button. */
-.tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--s1);
-}
-
-.tabs button[aria-expanded="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
-}
-
-.plan,
-.history {
+.tools-row .tool {
+  min-height: 76px;
+  padding: var(--s2) var(--s2);
+  border-radius: 20px;
   display: flex;
   flex-direction: column;
-  gap: var(--s3);
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 500;
+  text-align: center;
 }
+
+.tool svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tool svg .filled {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* ---- Plan: one hero card per arm, then settings ---- */
 
 .plan-sides {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
+  display: grid;
+  gap: var(--s4);
 }
 
 .plan-card {
   display: flex;
   flex-direction: column;
   gap: var(--s2);
+  padding-bottom: var(--s2);
 }
 
-.plan-card h2 {
-  margin: 0;
+.arm-name {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--muted);
   font-size: var(--t-meta);
-  color: var(--side);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-weight: 500;
 }
 
-.plan-card .next {
+.arm-name::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--side);
+}
+
+.next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.next-title + .dose-row {
+  margin-top: calc(-1 * var(--s1));
+}
+
+.next-title {
   font-size: var(--t-title);
   font-weight: 600;
   line-height: 1.3;
 }
 
-.plan-card .adherence {
+.dose-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+}
+
+.dose {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  color: var(--muted);
+}
+
+.dose-n {
+  color: var(--fg);
+  font-size: var(--t-stat);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--s3);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.plan-card .line {
+  color: var(--muted);
   font-size: var(--t-meta);
 }
 
+.plan-card .notice {
+  margin-top: var(--s2);
+}
+
 .meta {
-  margin: 0;
   color: var(--muted);
   font-size: var(--t-meta);
 }
 
 .plan-details summary {
-  min-height: var(--control-h);
-  display: flex;
-  align-items: center;
-  color: var(--muted);
-  font-size: var(--t-meta);
-  font-weight: 600;
-  cursor: pointer;
+  align-self: flex-start;
+  width: max-content;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.plan-details[open] {
+  padding-bottom: var(--s3);
 }
 
 .plan-details .meta {
-  margin-bottom: var(--s3);
+  margin-bottom: var(--s4);
 }
 
 .plan-details .legend {
   margin-bottom: var(--s2);
 }
 
-/* A collapsed Details ends the card: its 48px summary already leaves room under the text. */
-.plan-card:has(> .plan-details:not([open])) {
-  padding-bottom: 0;
-}
-
 .plan-settings {
   display: flex;
   flex-direction: column;
-  gap: var(--s4);
+  gap: var(--s6);
 }
 
 .plan-setting {
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s3);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.plan-setting strong {
   font-weight: 600;
 }
 
-.plan-setting input[type="range"] {
+.plan-setting select {
   width: 100%;
-  min-height: var(--control-h);
+  font-size: var(--t-body);
+}
+
+/* The fatigue limit: a teal fill up to the thumb over an outline-grey track. */
+input[type="range"] {
+  --fill: 40%;
+  width: 100%;
+  height: var(--control-h);
   margin: 0;
-  accent-color: var(--accent);
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--accent) var(--fill), var(--control-line) var(--fill));
+}
+
+input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--accent) var(--fill), var(--control-line) var(--fill));
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -11px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid var(--surface);
+  box-shadow: 0 1px 4px rgb(27 31 30 / 0.3);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid var(--surface);
+  box-shadow: 0 1px 4px rgb(27 31 30 / 0.3);
 }
 
 .weekdays {
   border: 0;
   margin: 0;
   padding: 0;
+  min-width: 0;
 }
 
 .weekdays legend {
   padding: 0;
-  margin-bottom: var(--s2);
+  margin-bottom: var(--s3);
 }
 
 .weekday-list {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(7, minmax(0, 48px));
+  justify-content: space-between;
   gap: var(--s1);
 }
 
+/* Round day toggles; a selected day is filled and carries a check, so state isn't colour alone. */
 .weekday-list button {
-  min-width: 0;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  min-height: 0;
   padding: 0;
-  font-size: var(--t-meta);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--control-line);
+  font-size: var(--t-caption);
+  font-weight: 500;
+  display: grid;
+  place-items: center;
+}
+
+/* The target stays 48 px tall even where the circle is narrower. */
+.weekday-list button::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - 48px) / 2)) 0;
+}
+
+/* The check: a small teal badge with a white ring at the circle's top-right. */
+.weekday-list button svg {
+  display: none;
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 16px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface);
+  fill: none;
+  stroke: #fff;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .weekday-list button[aria-pressed="true"] {
   background: var(--accent);
-  border-color: var(--accent);
   color: var(--on-accent);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.weekday-list button[aria-pressed="true"] svg {
+  display: block;
 }
 
 .legend {
@@ -726,26 +1114,27 @@ summary:focus-visible {
 .legend span::before {
   content: "";
   display: inline-block;
-  width: 10px;
+  width: 12px;
   height: 3px;
-  margin-right: 5px;
+  margin-right: 6px;
   vertical-align: middle;
+  border-radius: 2px;
   background: var(--swatch);
 }
 
 .chart {
   width: 100%;
-  max-width: 420px;
+  max-width: 480px;
   height: auto;
 }
 
 .chart .axis {
-  stroke: var(--line);
+  stroke: var(--control-line);
 }
 
 .chart .label {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .chart .label.end {
@@ -755,16 +1144,23 @@ summary:focus-visible {
 .chart .line {
   fill: none;
   stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .chart .band {
   stroke: none;
-  opacity: 0.18;
+  opacity: 0.14;
 }
 
 .chart .fatigue {
   stroke: var(--fatigue);
   fill: var(--fatigue);
+}
+
+/* The wide fatigue band sits over the adaptation band: lighter, so the overlap stays clean. */
+.chart .band.fatigue {
+  opacity: 0.1;
 }
 
 .chart .adaptation {
@@ -782,7 +1178,7 @@ summary:focus-visible {
 }
 
 .chart .limit {
-  stroke: var(--fatigue);
+  stroke: var(--danger);
   stroke-dasharray: 4 3;
 }
 
@@ -795,55 +1191,96 @@ summary:focus-visible {
   fill: var(--fg);
 }
 
+/* ---- History ---- */
+
+.stat-card {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  color: var(--muted);
+}
+
+.stat-n {
+  color: var(--fg);
+  font-size: var(--t-stat);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
 .history-list {
   margin: 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s3);
+}
+
+.history-list .card {
+  padding: var(--s4) var(--s5);
 }
 
 .history-list .day {
-  margin-bottom: var(--s2);
+  margin-bottom: var(--s1);
   font-weight: 600;
 }
 
 /* Side | load × reps | best speed | loss | RIR, aligned down the card. */
 .history-list .set {
   display: grid;
-  grid-template-columns: 3.25rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr);
-  gap: var(--s2);
+  grid-template-columns: 4rem minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.75fr);
+  gap: var(--s3);
+  align-items: center;
+  min-height: 32px;
   font-size: var(--t-meta);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--muted);
 }
 
+.history-list .set > :nth-child(2) {
+  color: var(--fg);
+}
+
 .history-head {
-  padding-inline: calc(var(--s4) + 1px);
+  padding-inline: var(--s5);
+  margin-bottom: calc(-1 * var(--s2));
 }
 
 .history-head .set {
+  min-height: 0;
   font-size: var(--t-caption);
+}
+
+.history-head .set > :nth-child(2) {
   color: var(--muted);
 }
 
 .history-list .set [data-side] {
-  color: var(--side);
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-/* ---- Debug, reached from a quiet link at the bottom ---- */
+.history-list .set [data-side]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--side);
+  flex: none;
+}
+
+/* ---- Debug, reached from a quiet link at the bottom of History ---- */
 
 .page-foot {
   display: flex;
   justify-content: center;
+  margin-top: var(--s4);
 }
 
 .debug {
-  width: 100%;
-  max-width: 560px;
   display: flex;
   flex-direction: column;
   gap: var(--s3);
@@ -851,49 +1288,67 @@ summary:focus-visible {
 
 .debug pre {
   margin: 0;
-  padding: var(--s3);
-  border-radius: var(--radius-control);
-  background: var(--bg);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--radius-input);
+  background: var(--surface-2);
   color: var(--fg);
-  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow-x: auto;
 }
 
-@media (min-width: 700px) {
-  .app-header h1 {
-    font-size: var(--t-title);
+/* ---- Wider screens ---- */
+
+@media (min-width: 720px) {
+  :root {
+    --page-pad: 32px;
+  }
+
+  .plan-sides {
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  }
+
+  .plan-setting,
+  .weekdays {
+    max-width: 560px;
+  }
+
+  .weight input {
+    max-width: 9em;
+  }
+
+  /* History is a narrow log: its columns fill a 720 px column rather than spreading. */
+  .history .view-body {
+    max-width: 720px;
+  }
+
+  /* A floating pill bar, centred. */
+  .tabbar {
+    left: 50%;
+    right: auto;
+    bottom: calc(var(--s4) + env(safe-area-inset-bottom));
+    width: min(480px, calc(100% - 32px));
+    height: var(--nav-h);
+    padding: 0 var(--s2);
+    transform: translateX(-50%);
+    border-radius: 999px;
+    box-shadow: var(--shadow), 0 0 0 1px rgb(27 31 30 / 0.04);
+    overflow: hidden;
+  }
+
+  .train {
+    padding-bottom: calc(var(--nav-h) + var(--s8) + env(safe-area-inset-bottom));
+  }
+
+  .view-body {
+    padding-bottom: calc(var(--nav-h) + 48px + env(safe-area-inset-bottom));
   }
 }
 
-/* Disclosures keep a visible open/closed marker (flex summaries drop the native one). */
-.setup-guide summary,
-.plan-details summary {
-  list-style: none;
-  gap: var(--s2);
-}
-
-.setup-guide summary::-webkit-details-marker,
-.plan-details summary::-webkit-details-marker {
-  display: none;
-}
-
-.setup-guide summary::before,
-.plan-details summary::before {
-  content: "";
-  width: 0;
-  height: 0;
-  border-block: 5px solid transparent;
-  border-left: 7px solid currentColor;
-}
-
-.setup-guide[open] summary::before,
-.plan-details[open] summary::before {
-  border-inline: 5px solid transparent;
-  border-block: 7px solid currentColor;
-  border-bottom: 0;
-}
-
-.button-row button {
-  padding-inline: var(--s2);
-  line-height: 1.2;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
