@@ -156,6 +156,26 @@ describe("plan", () => {
     expect(result.next).toBeNull();
   });
 
+  it("still trains when the model's adaptation gain is estimated at or below zero", () => {
+    for (const kA of [0, -0.05]) {
+      const unsure = new FitnessFatigueModel({ prior: { p0: { mean: 200, sd: 50 }, kA: { mean: kA, sd: 0.15 } } });
+      const result = plan({ model: unsure, startWeekday: 1, recentWeeklyDose: 3 * prescriptionDose(LEARNING_PRESCRIPTION).fatigue, learning: false }, withDefaults({ fatigueThreshold: 0.2 }));
+      expect(result.next).not.toBeNull();
+      expect(result.best.objective).toBeGreaterThan(0);
+    }
+  });
+
+  it("plans the lightest session, rather than resting, when nothing that trains is within the limits but fatigue is under them", () => {
+    // Fatigue gain so uncertain that every training schedule's bound is over a 5% limit.
+    const unsure = new FitnessFatigueModel({ prior: { p0: { mean: 200, sd: 50 }, kD: { mean: 0.8, sd: 3 } } });
+    const result = plan({ model: unsure, startWeekday: 1, recentWeeklyDose: 0, learning: false }, withDefaults({ fatigueThreshold: 0.05 }));
+    expect(result.overThreshold).toBe(false);
+    expect(result.feasible).toBe(1);
+    expect(result.exploring).toBe(true);
+    expect(result.next).toEqual({ dayOffset: 0, prescription: { sets: 2, cutoff: 0.1 } });
+    expect(result.best.candidate.sessionsPerWeek).toBe(1);
+  });
+
   it("trades more adaptation for more fatigue as the threshold rises, choosing different plans", () => {
     const points = frontier(input, [0.04, 0.08, 0.12, 0.16, 0.2, 0.3]);
     const objectives = points.map((p) => p.objective ?? -Infinity);
@@ -270,6 +290,34 @@ describe("closed loop against simulated users", () => {
     expect(better).toBeGreaterThanOrEqual(seeds.length - 1);
   });
 }, 120000);
+
+// The audit's e5 setup (docs/audit, A-06): 8% readiness noise, Mon-Fri, a 20% limit. When the
+// objective was the adaptation effect kA·A, these users' kA estimate dipped to zero or below and
+// the planner then rested for 26 and 40 days in a row here (47-50 in the audit's own run), learning
+// nothing. A small sample of the users
+// that locked out; the objective on A, and the lightest session when nothing else is safe, keep
+// them training.
+describe("closed loop: no lock-out when the adaptation gain looks non-positive", () => {
+  const longestRest = (days: LoopDay[]) => {
+    let longest = 0;
+    let run = 0;
+    for (const d of days.slice(21)) {
+      run = d.dose > 0 ? 0 : run + 1;
+      longest = Math.max(longest, run);
+    }
+    return longest;
+  };
+
+  it.each([
+    ["typical", undefined],
+    ["low responder", 0.04],
+  ])("never rests 21 days or more after the learning weeks (%s user)", (_name, kA) => {
+    const truth = sampleTrueParams(new Rng(300), kA === undefined ? {} : { kA });
+    truth.noiseSd = 0.08 * truth.p0;
+    const days = closedLoop(new BanisterTrainee(truth, new Rng(700)), truth.noiseSd ** 2, 12, mpcPolicy(0.2));
+    expect(longestRest(days)).toBeLessThan(21);
+  });
+}, 60000);
 
 // The users above follow the filter's own model, the best case. These do not: two fatigue
 // timescales, a fatigue response that grows with recent load, an adaptation time constant other

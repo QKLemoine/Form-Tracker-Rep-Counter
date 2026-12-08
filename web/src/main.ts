@@ -456,7 +456,7 @@ function renderPlan(): void {
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
-      curve.innerHTML = curveSvg ? `<div class="meta">Best predicted adaptation at each fatigue limit</div>${curveSvg}` : "";
+      curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
       card.append(heading, next, meta, legend, forecast, curve);
       return card;
     }),
