@@ -227,7 +227,7 @@ describe("planAndFrontier", () => {
   // The audit (A-13) measured plan and frontier at 60-85 ms together, each rolling every candidate
   // forward. Sharing the rollouts brings both under 40 ms on a desktop at the default weekdays.
   // Shared CI runners are several times slower and noisier, so CI only checks for a gross regression.
-  const budgetMs = process.env.CI ? 250 : 40;
+  const budgetMs = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.CI ? 250 : 40;
   it(`plans and draws the trade-off curve within ${budgetMs} ms`, () => {
     planAndFrontier(input, thresholds);
     const times = [0, 1, 2].map(() => {
