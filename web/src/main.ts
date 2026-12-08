@@ -74,6 +74,7 @@ const stage = $<HTMLDivElement>("#stage");
 const video = $<HTMLVideoElement>("#video");
 const canvas = $<HTMLCanvasElement>("#overlay");
 const statusEl = $<HTMLParagraphElement>("#status");
+const noticeEl = $<HTMLParagraphElement>("#notice");
 const setupCard = $<HTMLElement>("#setup-card");
 const setupSteps = $<HTMLOListElement>("#setup-steps");
 const setupGuide = $<HTMLDetailsElement>("#setup-guide");
@@ -147,7 +148,7 @@ const otherSide = (side: Side): Side => (side === "left" ? "right" : "left");
 const hasGolden = () => (scorer === "angle" ? SIDES.some((side) => angleGoldens[side]) : golden !== null);
 const percentFor = (kind: Scorer, distance: number) => (kind === "angle" ? angleMatchPercent(distance) : matchPercent(distance));
 let session: Session | null = null;
-let notice: { text: string; until: number } | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let landmarkRecording: { startedAt: number; frames: RecordedFrame[] } | null = null;
 let frameIntervalMs = 0;
 let lastFrameAt = 0;
@@ -203,8 +204,15 @@ function setStatus(text: string, isError = false): void {
   statusEl.classList.toggle("error", isError);
 }
 
-function showNotice(text: string, ms = 4000): void {
-  notice = { text, until: performance.now() + ms };
+type NoticeTone = "info" | "warn" | "danger";
+
+/** An event (a set logged, a rep not used, an error), shown for a while under the status without replacing it. */
+function showNotice(text: string, ms = 4000, tone: NoticeTone = "info"): void {
+  noticeEl.textContent = text;
+  noticeEl.className = `notice ${tone}`;
+  noticeEl.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (noticeEl.hidden = true), ms);
 }
 
 async function startCamera(): Promise<void> {
@@ -373,7 +381,7 @@ function logSet(set: SetRecord | null): void {
   const planned = sidePlans.find((p) => p.side === set.side)?.planned;
   if (planned?.day === dayKey(set.startedAt)) addPlannedSessions(exercise.name, [{ ...planned, recordedAt: set.startedAt }]);
   const added = addSets(exercise.name, [set]);
-  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`, 4000, added === null ? "warn" : "info");
   if (added !== null) askRir(set);
   renderHistory();
   schedulePlans();
@@ -387,29 +395,36 @@ function askRir(set: SetRecord): void {
   const exerciseName = exercise.name;
   rirPrompts.querySelector(`[data-rir-side="${set.side}"]`)?.remove();
   const row = document.createElement("div");
-  row.className = "rir-prompt";
+  row.className = "card rir-prompt";
   row.dataset.rirSide = set.side;
-  const label = document.createElement("span");
-  label.textContent = `${capitalized(set.side)} set: reps left in reserve?`;
-  row.append(label);
+  const label = document.createElement("p");
+  label.className = "rir-question";
+  const sideName = document.createElement("span");
+  sideName.className = "side-name";
+  sideName.dataset.side = set.side;
+  sideName.textContent = `${capitalized(set.side)} set`;
+  label.append(sideName, " — reps left in reserve?");
+  const choices = document.createElement("div");
+  choices.className = "rir-choices";
+  row.append(label, choices);
   for (const rir of RIR_CHOICES) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = rir === RIR_MAX ? `${rir}+` : String(rir);
     button.addEventListener("click", () => {
       row.remove();
-      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.");
+      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.", 4000, "warn");
       renderHistory();
       schedulePlans();
     });
-    row.append(button);
+    choices.append(button);
   }
   const skip = document.createElement("button");
   skip.type = "button";
-  skip.className = "quiet";
+  skip.className = "skip";
   skip.textContent = "Skip";
   skip.addEventListener("click", () => row.remove());
-  row.append(skip);
+  choices.append(skip);
   rirPrompts.append(row);
 }
 
@@ -707,9 +722,8 @@ function statusText(tracking: boolean, now: number): string {
   }
   if (session?.kind === "golden") return `Recording golden rep — do ${GOLDEN_REPS} good full reps (${session.reps.length}/${GOLDEN_REPS})`;
   if (session?.kind === "calibrate") return `Calibrating — do ${DEFAULT_CALIBRATION_CONFIG.repsNeeded} slow full reps, arms straight to fully curled (${progress()})`;
-  if (notice && now < notice.until) return notice.text;
   if (!tracking) return "No one in view — step into the frame";
-  const base = `Tracking (${detector!.delegate})`;
+  const base = "Tracking";
   if (SIDES.some((side) => snapshots?.[side].calibrationProgress && snapshots[side].visible)) return `${base} — learning your range from your first full reps (${progress()})`;
   return hasGolden() ? base : `${base} — record a golden rep to score your form`;
 }
@@ -832,8 +846,7 @@ function reportError(error: unknown): void {
   if (message !== lastReportedError) console.error(error);
   lastReportedError = message;
   const text = `Something went wrong: ${message}. Tracking continues; reload the page if it misbehaves.`;
-  setStatus(text, true);
-  showNotice(text, 8000);
+  showNotice(text, 8000, "danger");
 }
 
 window.addEventListener("error", (event) => reportError(event.error ?? event.message));
