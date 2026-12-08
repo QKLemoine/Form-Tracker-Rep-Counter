@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXERCISES, SIDES, type AngleRange } from "./exercises";
 import rightFixture from "./fixtures/curl-side-right.json";
-import { ANGLES, type AngleName, type Origin, type PoseTrackFrame } from "./poseTrack";
+import { ANGLES, JOINTS, type AngleName, type Origin, type PoseTrackFrame } from "./poseTrack";
 import { playback, type LandmarkRecording } from "./recording";
 import { MotionTracker, type RepSample } from "./tracking";
 import { repVelocity, trackedAngle } from "./velocity";
@@ -100,6 +100,19 @@ describe("repVelocity on a synthetic rep", () => {
     expect(v.droppedFrames).toBe(4);
     expect(v.fps).toBeCloseTo(((kept.length - 1) * 1000) / (kept.at(-1)!.pose.t - kept[0].pose.t));
     expect(repVelocity(rep, curl, "right", RANGE)!.droppedFrames).toBe(0);
+  });
+
+  it("reports the tracked angle's mean confidence, from its least confident joint", () => {
+    const rep = steadyRep(145, 55, 990, 990);
+    expect(repVelocity(rep, curl, "right", RANGE)!.meanConfidence).toBeNull();
+    // Half the frames at 0.9, half at 0.7, with the wrist the least confident joint of the elbow angle.
+    rep.forEach((sample, i) => {
+      const confidence = JOINTS.map(() => 1);
+      confidence[JOINTS.indexOf("r_wrist")] = i % 2 ? 0.7 : 0.9;
+      sample.pose = { ...sample.pose, confidence };
+    });
+    const expected = rep.reduce((sum, _, i) => sum + (i % 2 ? 0.7 : 0.9), 0) / rep.length;
+    expect(repVelocity(rep, curl, "right", RANGE)!.meanConfidence).toBeCloseTo(expected);
   });
 
   it("needs a few measured frames", () => {

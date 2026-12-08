@@ -29,6 +29,8 @@ function set(date: Date, speed: number, load: number | null, reps = 8, drop = 3,
     load,
     reps: Array.from({ length: reps }, (_, i) => ({ t: t + i * 3000, velocity: speed - drop * i, concentricMs: 800, romDegrees: 60 })),
     velocityLoss: (drop * (reps - 1)) / speed,
+    failed: false,
+    velocitySigma: 0,
   };
 }
 const day = (n: number, hour = 18) => new Date(2026, 10, 2 + n, hour);
@@ -164,6 +166,7 @@ const repAt = (velocity: number): RepVelocity => ({
   distalSpeed: null,
   observedFrames: 30,
   interpolatedFrames: 0,
+  meanConfidence: 0.95,
   fps: 30,
   droppedFrames: 0,
 });

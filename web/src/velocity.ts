@@ -21,7 +21,7 @@
 // literature mean concentric velocity.
 
 import { repProgress, type AngleRange, type Exercise, type Side } from "./exercises";
-import { ANGLES, JOINTS, MEDIAPIPE_LANDMARK, type AngleName, type JointName } from "./poseTrack";
+import { ANGLES, JOINTS, MEDIAPIPE_LANDMARK, angleConfidence, type AngleName, type JointName } from "./poseTrack";
 import type { RepSample } from "./tracking";
 
 export interface RepVelocity {
@@ -43,17 +43,19 @@ export interface RepVelocity {
   observedFrames: number;
   /** Frames of the rep where the tracked angle was filled in across a short gap. */
   interpolatedFrames: number;
+  /** Mean confidence of the tracked angle over the rep's frames with a pose (poseTrack.ts angleConfidence), 0-1; null if none had one. */
+  meanConfidence: number | null;
   /** Frames per second the rep was tracked at, from its first to its last frame. */
   fps: number;
   /** Camera frames the page never processed during the rep, seen as gaps of two or more frame intervals between capture times. */
   droppedFrames: number;
 }
 
-/** How well a rep was sampled: measured and filled-in frames of its angle, the frame rate, and frames dropped. */
+/** How well a rep was sampled: measured and filled-in frames of its angle, their mean confidence, the frame rate, and frames dropped. */
 export function repSampling(
   rep: readonly RepSample[],
   angleName: AngleName,
-): Pick<RepVelocity, "observedFrames" | "interpolatedFrames" | "fps" | "droppedFrames"> {
+): Pick<RepVelocity, "observedFrames" | "interpolatedFrames" | "meanConfidence" | "fps" | "droppedFrames"> {
   const origins = rep.map((sample) => (sample.pose.angles[angleName] === null ? null : sample.pose.origin[angleName]));
   const times = rep.map((sample) => sample.pose.t);
   const intervals = times.slice(1).map((t, i) => t - times[i]).filter((dt) => dt > 0);
@@ -61,9 +63,11 @@ export function repSampling(
   // The usual interval stands for the camera's frame rate: a gap of k intervals hides k - 1 frames.
   const usual = sorted[Math.floor(sorted.length / 2)];
   const duration = times.at(-1)! - times[0];
+  const confidences = rep.map((sample) => angleConfidence(sample.pose, angleName)).filter((c): c is number => c !== null && Number.isFinite(c));
   return {
     observedFrames: origins.filter((origin) => origin === "observed").length,
     interpolatedFrames: origins.filter((origin) => origin === "interpolated").length,
+    meanConfidence: confidences.length ? confidences.reduce((sum, c) => sum + c, 0) / confidences.length : null,
     fps: duration > 0 ? ((times.length - 1) * 1000) / duration : 0,
     droppedFrames: usual ? intervals.reduce((sum, dt) => sum + Math.max(0, Math.round(dt / usual) - 1), 0) : 0,
   };

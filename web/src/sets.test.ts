@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SetTracker, baselineVelocity, setDoses, velocityFit, velocityLosses, type RepRecord } from "./sets";
+import { SetTracker, baselineVelocity, setDoses, velocityFit, velocityLosses, velocitySigma, type RepRecord } from "./sets";
 import type { RepVelocity } from "./velocity";
 
 const rep = (velocity: number): RepVelocity => ({
@@ -12,6 +12,7 @@ const rep = (velocity: number): RepVelocity => ({
   distalSpeed: null,
   observedFrames: 30,
   interpolatedFrames: 0,
+  meanConfidence: 0.95,
   fps: 30,
   droppedFrames: 0,
 });
@@ -105,6 +106,31 @@ describe("SetTracker", () => {
     expect(tracker.set).toBeNull();
     // With no set open, a failed rep is only a stray movement.
     expect(tracker.addFailedRep(9000)).toBeNull();
+  });
+
+  it("keeps each rep's measurement quality and the set's velocity spread", () => {
+    const tracker = new SetTracker("right");
+    const context = { yaw: 12.5, delegate: "GPU", modelSource: "mediapipe-pose-full@4eaa5eb7a983" };
+    tracker.addRep({ ...rep(100), interpolatedFrames: 2, droppedFrames: 1, fps: 29.5 }, 0, 12, context);
+    expect(tracker.set!.reps[0].quality).toEqual({ observedFrames: 30, interpolatedFrames: 2, meanConfidence: 0.95, fps: 29.5, droppedFrames: 1, ...context });
+    expect(tracker.set!.velocitySigma).toBeNull();
+    tracker.addRep(rep(96), 3000, 12, context);
+    tracker.addRep(rep(95), 6000, 12, context);
+    expect(tracker.set!.velocitySigma).toBeCloseTo(velocitySigma([{ velocity: 100 }, { velocity: 96 }, { velocity: 95 }])!);
+    expect(tracker.end()!.failed).toBe(false);
+    // Without a context, the view and model are not known.
+    tracker.addRep(rep(100), 9000, 12);
+    expect(tracker.set!.reps[0].quality).toMatchObject({ yaw: null, delegate: null, modelSource: null });
+  });
+
+  it("measures velocity spread as the scatter about the fitted line", () => {
+    expect(velocitySigma([{ velocity: 100 }, { velocity: 90 }])).toBeNull();
+    // On a straight line there is no scatter.
+    expect(velocitySigma([100, 98, 96, 94].map((velocity) => ({ velocity })))).toBeCloseTo(0);
+    const quiet = velocitySigma([100, 99, 97, 96, 94].map((velocity) => ({ velocity })))!;
+    const noisy = velocitySigma([100, 94, 99, 90, 95].map((velocity) => ({ velocity })))!;
+    expect(quiet).toBeGreaterThan(0);
+    expect(noisy).toBeGreaterThan(quiet * 3);
   });
 
   it("uses the cutoff it is given", () => {

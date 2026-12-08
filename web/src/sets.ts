@@ -17,6 +17,26 @@
 import type { TrainingDose } from "./model/fitnessFatigue";
 import type { RepVelocity } from "./velocity";
 
+/**
+ * How well a rep was measured, kept with it so the model can tell a clean reading from a shaky one
+ * (audit A-04). Reps logged before history v2 have none.
+ */
+export interface RepQuality {
+  /** Frames of the rep where the tracked angle was measured, and where it was filled in across a gap. */
+  observedFrames: number;
+  interpolatedFrames: number;
+  /** Mean confidence of the tracked angle over the rep's frames with a pose, on the track's scale (0-1); null without one. */
+  meanConfidence: number | null;
+  /** Frames per second the rep was tracked at, and camera frames dropped during it. */
+  fps: number;
+  droppedFrames: number;
+  /** Degrees from side-on the camera was (view.ts); null if not known. */
+  yaw: number | null;
+  /** The pose model's delegate ("GPU" or "CPU"), and the model as in PoseTrack `source` (poseModels.ts); null if not known. */
+  delegate: string | null;
+  modelSource: string | null;
+}
+
 export interface RepRecord {
   /** When the rep finished, in ms on the caller's clock. */
   t: number;
@@ -24,7 +44,12 @@ export interface RepRecord {
   velocity: number;
   concentricMs: number;
   romDegrees: number;
+  /** How well it was measured; absent on reps logged before history v2. */
+  quality?: RepQuality;
 }
+
+/** What a rep's quality record takes from outside velocity.ts: the camera view and the pose model. */
+export type RepContext = Pick<RepQuality, "yaw" | "delegate" | "modelSource">;
 
 export interface SetRecord {
   side: "left" | "right";
@@ -36,8 +61,10 @@ export interface SetRecord {
   reps: RepRecord[];
   /** Velocity loss of the last rep, 0-1, from the line fitted through the set's reps; 1 if the set ended in a failed rep. */
   velocityLoss: number;
-  /** True if the set ended in a rep that left rest but failed to reach the top. Not yet kept in the stored history. */
-  failed?: boolean;
+  /** True if the set ended in a rep that left rest but failed to reach the top. */
+  failed: boolean;
+  /** Spread of the reps' velocities about the set's fitted line (velocitySigma), deg/s; null under three reps. */
+  velocitySigma: number | null;
 }
 
 export interface SetConfig {
@@ -80,6 +107,18 @@ export function velocityLosses(reps: readonly { velocity: number }[]): number[] 
   const fit = velocityFit(reps);
   if (!fit || !(fit.intercept > 0)) return reps.map(() => 0);
   return reps.map((_, i) => Math.min(1, Math.max(0, (-fit.slope * i) / fit.intercept)));
+}
+
+/**
+ * How far the set's reps scatter about its fitted line, in deg/s: the root mean square of their
+ * residuals, over n - 2 degrees of freedom (the line has two). It measures rep-to-rep noise,
+ * misreads included. Null under three reps, where a line fits any two exactly.
+ */
+export function velocitySigma(reps: readonly { velocity: number }[]): number | null {
+  const fit = velocityFit(reps);
+  if (!fit || reps.length < 3) return null;
+  const squares = reps.reduce((sum, rep, i) => sum + (rep.velocity - fit.intercept - fit.slope * i) ** 2, 0);
+  return Math.sqrt(squares / (reps.length - 2));
 }
 
 /** Velocity loss at which a rep's stimulus weight reaches its full value. */
@@ -151,17 +190,23 @@ export class SetTracker {
     return this.current;
   }
 
-  /** Add a completed rep, starting a set if none is open. `load` is the weight in kg at the time, or null. */
-  addRep(velocity: RepVelocity, t: number, load: number | null): RepUpdate {
+  /**
+   * Add a completed rep, starting a set if none is open. `load` is the weight in kg at the time, or
+   * null; `context` is the rep's camera view and pose model, kept with its quality.
+   */
+  addRep(velocity: RepVelocity, t: number, load: number | null, context: RepContext = { yaw: null, delegate: null, modelSource: null }): RepUpdate {
     // A rep with a non-finite figure is left out: stored, it would make the whole set unreadable.
     const { meanConcentricVelocity, concentricMs, romDegrees } = velocity;
     if (![t, meanConcentricVelocity, concentricMs, romDegrees].every(Number.isFinite)) {
       return { velocityLoss: this.current?.velocityLoss ?? 0, stop: false, ended: null };
     }
     const ended = this.tick(t);
-    this.current ??= { side: this.side, startedAt: t, endedAt: t, load, reps: [], velocityLoss: 0 };
-    this.current.reps.push({ t, velocity: velocity.meanConcentricVelocity, concentricMs: velocity.concentricMs, romDegrees: velocity.romDegrees });
+    this.current ??= { side: this.side, startedAt: t, endedAt: t, load, reps: [], velocityLoss: 0, failed: false, velocitySigma: null };
+    const { observedFrames, interpolatedFrames, meanConfidence, fps, droppedFrames } = velocity;
+    const quality: RepQuality = { observedFrames, interpolatedFrames, meanConfidence, fps, droppedFrames, ...context };
+    this.current.reps.push({ t, velocity: meanConcentricVelocity, concentricMs, romDegrees, quality });
     this.current.endedAt = t;
+    this.current.velocitySigma = velocitySigma(this.current.reps);
     const losses = velocityLosses(this.current.reps);
     this.current.velocityLoss = losses.at(-1)!;
     const recent = losses.slice(-this.config.cueReps);

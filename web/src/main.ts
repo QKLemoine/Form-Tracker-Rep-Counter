@@ -517,7 +517,8 @@ function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]
   const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
   if (!velocity) return;
   setTrackers[side].calibrated = snap.calibrated;
-  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
+  const context = { yaw: snap.completedRepView.yawDegrees, delegate: detector?.delegate ?? null, modelSource: POSE_SOURCE };
+  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg, context);
   logSet(update.ended);
   lastVelocity[side] = velocity;
   lastRepUpdate[side] = update;
