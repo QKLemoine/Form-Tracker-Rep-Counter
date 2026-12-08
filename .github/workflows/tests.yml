@@ -50,4 +50,8 @@ jobs:
 
       - run: npm test
 
+      # The slow closed-loop test of the planner (audit A-22), on pull requests only.
+      - if: github.event_name == 'pull_request'
+        run: npm run test:slow
+
       - run: npm run build
