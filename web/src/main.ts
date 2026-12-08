@@ -9,7 +9,7 @@ import { PoseDetector, type ModelVariant, type Pose } from "./pose";
 import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
-import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
+import { KG_PER_LB, addSets, dayKey, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
 import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
 import {
   buildSideModel,
@@ -26,6 +26,17 @@ import {
 } from "./model/trainingModel";
 import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
+import {
+  addPlannedSessions,
+  describeAdherence,
+  exportPlannedSessions,
+  importPlannedSessions,
+  latestAdherence,
+  loadPlannedSessions,
+  plannedSession,
+  type Adherence,
+  type PlannedSession,
+} from "./plannedSessions";
 import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
 import { MotionTracker, trackingConfigFor, type SideSnapshot } from "./tracking";
@@ -161,6 +172,10 @@ interface SidePlan {
   today: TodaySession | null;
   /** This side's sets logged today. */
   setsToday: number;
+  /** Record of today's planned session, stored when its first set is logged; null once it has started or if none is planned. */
+  planned: PlannedSession | null;
+  /** The latest recorded planned session with logged sets, against what was done. */
+  adherence: Adherence | null;
 }
 /** Each side's current plan, for sides with logged sets. */
 let sidePlans: SidePlan[] = [];
@@ -339,6 +354,9 @@ function logSet(set: SetRecord | null): void {
   lastVelocity[set.side] = null;
   lastView[set.side] = null;
   if (set.reps.length < MIN_SET_REPS) return;
+  // The first set of a planned session starts it: store what was planned, once per side and day.
+  const planned = sidePlans.find((p) => p.side === set.side)?.planned;
+  if (planned?.day === dayKey(set.startedAt)) addPlannedSessions(exercise.name, [{ ...planned, recordedAt: set.startedAt }]);
   const added = addSets(exercise.name, [set]);
   showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
   renderHistory();
@@ -385,6 +403,7 @@ function updatePlans(): void {
   const sets = loadHistory(exercise.name);
   const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
   const now = new Date();
+  const records = loadPlannedSessions(exercise.name);
   sidePlans = [];
   for (const side of SIDES) {
     const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
@@ -395,7 +414,8 @@ function updatePlans(): void {
       const today = todaysSession(loadTodaySession(exercise.name, side), model, sidePlan, setsToday, now);
       // Until the first set is in, today's session follows the plan (and any change of settings).
       if (setsToday === 0) saveTodaySession(exercise.name, side, today);
-      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, today, setsToday });
+      const planned = today && setsToday === 0 ? plannedSession(today, side, model, config.repsAtCutoff) : null;
+      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, today, setsToday, planned, adherence: latestAdherence(records, sets, side) });
       setTrackers[side].cutoff = sessionCutoff(today, setsToday, DEFAULT_SET_CONFIG.defaultCutoff);
     } else {
       setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
@@ -481,6 +501,14 @@ function renderPlan(): void {
         : setsToday < today.sets
           ? `Today: set ${setsToday + 1} of ${today.sets}, ending each at ${percentText(today.cutoff)} velocity loss.${date && !sameDay(date, new Date()) ? ` Then ${upcoming[0].toLowerCase()}${upcoming.slice(1)}` : ""}`
           : `Today's ${today.sets} sets are done. Next: ${upcoming}`;
+      // How the latest planned session went against its plan (audit A-18).
+      const adherence = document.createElement("div");
+      adherence.className = "adherence";
+      adherence.hidden = !entry.adherence;
+      if (entry.adherence) {
+        const day = entry.adherence.record.day === dayKey(Date.now()) ? "Today so far" : `Last planned session (${new Date(`${entry.adherence.record.day}T00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" })})`;
+        adherence.textContent = `${day}: ${describeAdherence(entry.adherence)}`;
+      }
       const meta = document.createElement("div");
       meta.className = "meta";
       meta.textContent = p.learning
@@ -499,7 +527,7 @@ function renderPlan(): void {
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
       curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
-      card.append(heading, next, meta, misfit, legend, forecast, curve);
+      card.append(heading, next, adherence, meta, misfit, legend, forecast, curve);
       return card;
     }),
   );
@@ -863,16 +891,22 @@ historyToggle.addEventListener("click", () => {
   renderHistory();
 });
 exportHistoryButton.addEventListener("click", () => {
-  downloadJson(exportHistory(Object.keys(EXERCISES)), `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
+  downloadJson({ ...exportHistory(Object.keys(EXERCISES)), plannedSessions: exportPlannedSessions(Object.keys(EXERCISES)) }, `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
 });
 importHistoryButton.addEventListener("click", () => importFileInput.click());
 importFileInput.addEventListener("change", async () => {
   const file = importFileInput.files?.[0];
   importFileInput.value = "";
   if (!file) return;
-  const added = importHistory(await file.text(), Object.keys(EXERCISES));
+  const text = await file.text();
+  const added = importHistory(text, Object.keys(EXERCISES));
   const total = added ? Object.values(added).reduce((sum, n) => sum + n, 0) : 0;
-  setStatus(added ? `Imported ${total} new set${total === 1 ? "" : "s"}` : "That file is not a Form Trainer history export; nothing was changed.", !added);
+  // Planned-session records ride along; a file from before they were exported has none.
+  const plansRead = added ? importPlannedSessions(text, Object.keys(EXERCISES)) !== null : true;
+  setStatus(
+    added ? `Imported ${total} new set${total === 1 ? "" : "s"}${plansRead ? "" : " (its planned-session records could not be read, so they were left out)"}` : "That file is not a Form Trainer history export; nothing was changed.",
+    !added,
+  );
   renderHistory();
   updatePlans();
 });
