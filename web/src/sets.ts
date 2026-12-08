@@ -122,6 +122,11 @@ export class SetTracker {
 
   /** Add a completed rep, starting a set if none is open. `load` is the weight in kg at the time, or null. */
   addRep(velocity: RepVelocity, t: number, load: number | null): RepUpdate {
+    // A rep with a non-finite figure is left out: stored, it would make the whole set unreadable.
+    const { meanConcentricVelocity, concentricMs, romDegrees } = velocity;
+    if (![t, meanConcentricVelocity, concentricMs, romDegrees].every(Number.isFinite)) {
+      return { velocityLoss: this.current?.velocityLoss ?? 0, stop: false, ended: null };
+    }
     const ended = this.tick(t);
     this.current ??= { side: this.side, startedAt: t, endedAt: t, load, reps: [], velocityLoss: 0 };
     this.current.reps.push({ t, velocity: velocity.meanConcentricVelocity, concentricMs: velocity.concentricMs, romDegrees: velocity.romDegrees });

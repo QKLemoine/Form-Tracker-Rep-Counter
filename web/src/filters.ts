@@ -18,7 +18,9 @@ export class OneEuroFilter {
     private readonly derivativeCutoff = 1,
   ) {}
 
+  /** A non-finite value or time is ignored, returning the last output, so one bad reading can't stick in the filter. */
   filter(value: number, timeMs: number): number {
+    if (!Number.isFinite(value) || !Number.isFinite(timeMs)) return this.x ?? value;
     if (this.x === null) {
       this.x = value;
       this.t = timeMs;

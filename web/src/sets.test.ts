@@ -75,6 +75,16 @@ describe("SetTracker", () => {
     expect(tracker.end()?.reps).toHaveLength(1);
     expect(tracker.end()).toBeNull();
   });
+
+  it("leaves out a rep with a non-finite figure, so the set stays storable", () => {
+    const tracker = new SetTracker("right");
+    tracker.addRep(rep(100), 0, 10);
+    expect(tracker.addRep({ ...rep(90), meanConcentricVelocity: NaN }, 3000, 10)).toEqual({ velocityLoss: 0, stop: false, ended: null });
+    tracker.addRep(rep(90), 6000, 10);
+    const set = tracker.end()!;
+    expect(set.reps.map((r) => r.velocity)).toEqual([100, 90]);
+    expect(Number.isFinite(set.velocityLoss)).toBe(true);
+  });
 });
 
 describe("setDoses", () => {
