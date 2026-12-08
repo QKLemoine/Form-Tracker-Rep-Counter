@@ -14,6 +14,7 @@ import {
   buildSideModel,
   loadPlanSettings,
   loadTodaySession,
+  plansExercise,
   savePlanSettings,
   saveTodaySession,
   sessionCutoff,
@@ -365,6 +366,12 @@ const nextSessionDate = (p: SidePlan) => (p.plan.next ? addDays(p.model.startDat
  * off-plan or past the planned sets, at the default.
  */
 function updatePlans(): void {
+  if (!plansExercise(exercise)) {
+    sidePlans = [];
+    for (const side of SIDES) setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
+    renderPlan();
+    return;
+  }
   const sets = loadHistory(exercise.name);
   const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
   const now = new Date();
@@ -435,7 +442,9 @@ function renderPlan(): void {
   if (sidePlans.length === 0) {
     const empty = document.createElement("p");
     empty.className = "meta";
-    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`;
+    empty.textContent = plansExercise(exercise)
+      ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
+      : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
     planSides.replaceChildren(empty);
     return;
   }

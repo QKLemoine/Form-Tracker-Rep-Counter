@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SET_CONFIG, SetTracker, type SetRecord } from "../sets";
+import { EXERCISES } from "../exercises";
 import type { RepVelocity } from "../velocity";
 import { DEFAULT_PLANNER_CONFIG, plan, type Plan } from "./planner";
 import {
@@ -10,6 +11,7 @@ import {
   loadTodaySession,
   loadVelocitySlope,
   modelDays,
+  plansExercise,
   savePlanSettings,
   saveTodaySession,
   sessionCutoff,
@@ -218,5 +220,13 @@ describe("today's session", () => {
       localStorage.setItem("form-trainer:today:v1:bicep_curl:left", JSON.stringify({ ...session, cutoff: 25 }));
       expect(loadTodaySession("bicep_curl", "left")).toBeNull();
     });
+  });
+});
+
+describe("plansExercise", () => {
+  it("keeps experimental exercises (squat) out of planning", () => {
+    expect(plansExercise(EXERCISES.squat)).toBe(false);
+    expect(plansExercise(EXERCISES.bicep_curl)).toBe(true);
+    for (const exercise of Object.values(EXERCISES)) expect(plansExercise(exercise)).toBe(!exercise.experimental);
   });
 });

@@ -194,6 +194,13 @@ export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side
   };
 }
 
+/**
+ * Whether the planner plans this exercise. An experimental one is not: its velocity is not yet
+ * measured on the right phase or view (squat, audit A-09), so a model of it would learn from
+ * wrong readings.
+ */
+export const plansExercise = (exercise: { experimental?: boolean }): boolean => !exercise.experimental;
+
 export interface PlanSettings {
   /** Highest fatigue effect allowed, as a fraction of baseline readiness. */
   threshold: number;
