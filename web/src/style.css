@@ -1,9 +1,39 @@
+/* One style system: spacing, type and colour tokens, three button variants, cards and notices. */
 :root {
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  --t-caption: 0.75rem; /* 12 */
+  --t-meta: 0.875rem; /* 14 */
+  --t-body: 1rem; /* 16 */
+  --t-title: 1.25rem; /* 20 */
+  --t-display: 1.75rem; /* 28 */
+
   --bg: #111418;
+  --surface: #1b1f25;
+  --surface-2: #2f353d;
+  --border: #5b636d;
+  --card-border: #2f353d;
   --fg: #e8eaed;
-  --muted: #9aa0a6;
+  --muted: #a3a9b0;
+  --disabled: #7d848c;
   --accent: #4cc38a;
-  --button: #2a2f36;
+  --on-accent: #0b1a12;
+  --danger: #f28b82;
+  --stop: #d93025;
+  --warn: #f6c26b;
+  --info: #8ab4f8;
+  --fatigue: #f6a04d;
+  --adaptation: #4cc38a;
+  --line: #5f6670;
+
+  --radius-control: 12px;
+  --radius-card: 16px;
+  --control-h: 48px;
   color-scheme: dark;
 }
 
@@ -16,32 +46,202 @@ body {
   background: var(--bg);
   color: var(--fg);
   font-family: system-ui, -apple-system, sans-serif;
+  font-size: var(--t-body);
+  line-height: 1.4;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---- Layout: one column; the stage may be wider than the controls under it. ---- */
+
+.app-header {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: env(safe-area-inset-top) var(--s4) 0;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: var(--t-body);
+  font-weight: 600;
+}
+
+/* Once the camera runs, the stage gets the header's space. */
+body.running .app-header {
+  display: none;
 }
 
 main {
   max-width: 960px;
   margin: 0 auto;
-  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  padding: var(--s2) var(--s4) max(var(--s4), env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: var(--s5);
 }
 
-h1 {
-  margin: 0;
-  font-size: 1.25rem;
+body.running main {
+  padding-top: max(var(--s4), env(safe-area-inset-top));
 }
+
+.group {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.group > :not(.stage) {
+  width: 100%;
+  max-width: 560px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-card);
+  padding: var(--s4);
+}
+
+.card-title {
+  margin: 0;
+  font-size: var(--t-title);
+  font-weight: 600;
+}
+
+.caption {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-caption);
+}
+
+/* ---- Controls: secondary (default), primary, quiet; active for Cancel and recording. ---- */
+
+button,
+select,
+input[type="number"] {
+  font: inherit;
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 0 var(--s4);
+  min-height: var(--control-h);
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+
+button {
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+button.quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.active {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #2a0d0a;
+}
+
+button:disabled {
+  color: var(--disabled);
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.button-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s2);
+}
+
+/* ---- Notices: one component, three variants. ---- */
+
+.notice,
+.status.error {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius-control);
+  border-left: 3px solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, var(--surface));
+  color: var(--fg);
+  font-size: var(--t-meta);
+  text-align: left;
+  --tone: var(--info);
+}
+
+.notice.warn {
+  --tone: var(--warn);
+}
+
+.notice.danger,
+.status.error {
+  --tone: var(--danger);
+}
+
+/* ---- Before the camera starts ---- */
+
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.setup-steps {
+  margin: 0;
+  padding-left: 1.4em;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.setup-card .caption {
+  text-align: center;
+}
+
+/* ---- Stage and HUD (read at 2–3 m: sizes follow the stage, not the viewport) ---- */
 
 .stage {
   position: relative;
   background: #000;
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   overflow: hidden;
-}
-
-.stage[hidden] {
-  display: none;
+  container-type: size;
 }
 
 .stage video,
@@ -56,6 +256,16 @@ h1 {
 .stage.mirrored video,
 .stage.mirrored canvas {
   transform: scaleX(-1);
+}
+
+/* A side has hit its cutoff. Shape and size say so too, not colour alone. */
+.stage.stop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 4px var(--stop);
+  pointer-events: none;
 }
 
 .hud {
@@ -83,65 +293,151 @@ h1 {
 
 .panels {
   display: flex;
-  justify-content: space-between;
-  padding: 8px 12px;
+  background: linear-gradient(rgb(0 0 0 / 0.6), transparent);
   text-shadow: 0 1px 6px rgb(0 0 0 / 0.9);
 }
 
+.panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--s2) var(--s3) var(--s4);
+  transition: background-color 150ms;
+}
+
 .panel[data-side="right"] {
+  align-items: flex-end;
   text-align: right;
 }
 
 .panel-name {
   color: var(--side);
   font-weight: 700;
-  font-size: 0.85rem;
+  font-size: var(--t-meta);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 
 .reps {
-  font-size: 2.5rem;
+  font-size: clamp(64px, 30cqw, 160px);
   font-weight: 700;
-  line-height: 1.05;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
-.unit,
-.match,
-.velocity,
-.side-note {
-  font-size: 0.85rem;
+.velocity {
+  font-size: clamp(20px, 8cqw, 40px);
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.velocity .loss:not(:empty)::before {
+  content: " · ";
+}
+
+/* A narrow (portrait) stage has no room for speed and loss side by side in half its width. */
+@container (max-width: 520px) {
+  .velocity {
+    white-space: normal;
+  }
+
+  .velocity .loss {
+    display: block;
+  }
+
+  .velocity .loss:not(:empty)::before {
+    content: none;
+  }
+}
+
+.match {
+  font-size: clamp(13px, 4cqw, 18px);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Calibrating / not visible / stop all use this one slot. */
+.side-note {
+  margin-top: var(--s1);
+  padding: 2px var(--s2);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.55);
+  color: var(--fg);
+  font-size: clamp(13px, 4cqw, 18px);
+  font-weight: 600;
+  text-shadow: none;
+}
+
+.side-note:empty {
+  display: none;
+}
+
+/* Velocity loss has reached the cutoff: the whole half turns solid red. */
+.panel.stop {
+  background: var(--stop);
+  color: #fff;
+  text-shadow: none;
+}
+
+.panel.stop .panel-name {
+  color: #fff;
+}
+
+.panel.stop .side-note {
+  margin-top: var(--s2);
+  padding: 0;
+  background: none;
+  color: #fff;
+  font-size: clamp(28px, 12cqw, 64px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.05;
+}
+
+/* "turn side-on" is guidance, not a reading: the neutral pill, in the speed slot. */
+.velocity .guidance {
+  display: inline-block;
+  margin-block: var(--s1);
+  padding: 2px var(--s2);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.55);
+  font-size: clamp(16px, 5cqw, 24px);
+  font-weight: 600;
+  text-shadow: none;
+  white-space: nowrap;
 }
 
 .bars {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 12px 10px;
+  gap: var(--s1);
+  padding: var(--s2) var(--s3) var(--s3);
   background: linear-gradient(transparent, rgb(0 0 0 / 0.6));
 }
 
 .bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 
 .bar-name {
   width: 1em;
   color: var(--side);
-  font-size: 0.75rem;
+  font-size: var(--t-meta);
   font-weight: 700;
 }
 
 .bar-track {
   flex: 1;
-  height: 10px;
-  border-radius: 5px;
+  height: 14px;
+  border-radius: 7px;
   overflow: hidden;
-  background: rgb(255 255 255 / 0.2);
+  background: rgb(95 102 112 / 0.6);
 }
 
 .bar-fill {
@@ -155,152 +451,239 @@ h1 {
   background: #fff;
 }
 
+.bar-fill.stop {
+  background: var(--stop);
+}
+
+/* ---- Under the stage: state, then events, then this set's controls ---- */
+
 .status {
   margin: 0;
   color: var(--muted);
-  text-align: center;
-  min-height: 1.5em;
-}
-
-.status.error {
-  color: #f28b82;
-}
-
-/* Where to put the phone: velocity is only measured from the side. */
-.setup-guide {
-  max-width: 34rem;
-  margin: 0 auto;
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.setup-guide summary {
-  cursor: pointer;
+  font-size: var(--t-meta);
   text-align: center;
 }
 
-.setup-guide ol {
-  margin: 6px 0 0;
-  padding-left: 1.4em;
-}
-
-.controls {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-}
-
-button,
-select {
-  font: inherit;
-  font-weight: 600;
-  color: var(--fg);
-  background: var(--button);
-  border: 0;
-  border-radius: 999px;
-  padding: 10px 16px;
-  min-height: 44px;
-}
-
-button#start {
-  background: var(--accent);
-  color: #0b1a12;
-}
-
-button.active {
-  background: #f28b82;
-  color: #2a0d0a;
-}
-
-button.quiet {
-  background: none;
-  color: var(--muted);
-  text-decoration: underline;
-  padding-inline: 8px;
-}
-
-.debug {
-  width: 100%;
-  max-width: 480px;
-}
-
-.debug[hidden] {
+.status:empty {
   display: none;
 }
 
-.debug pre {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #1b1f25;
-  color: var(--fg);
-  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
-  overflow-x: auto;
+.rir-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
 }
 
-.debug-help {
-  margin: 10px 0 0;
+.rir-prompts:empty {
+  display: none;
+}
+
+.rir-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+}
+
+.rir-question {
+  margin: 0;
+  font-weight: 600;
+}
+
+.rir-question .side-name {
+  color: var(--side);
+}
+
+.rir-choices {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: var(--s2);
+}
+
+.rir-choices button {
+  min-height: 56px;
+  padding: 0;
+  font-size: var(--t-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.rir-choices button.skip {
   color: var(--muted);
-  font-size: 0.8rem;
-  text-align: center;
+  font-size: var(--t-meta);
 }
 
-button:disabled {
-  opacity: 0.4;
+.set-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--s2);
 }
 
-/* Velocity loss has reached the cutoff: the set should end. */
-.panel.stop .side-note {
-  color: #f28b82;
-  font-size: 1rem;
+.set-row #exercise {
+  grid-column: 1 / -1;
 }
 
 .weight {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   font-weight: 600;
 }
 
 .weight input {
-  font: inherit;
-  width: 5.5em;
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 999px;
-  color: var(--fg);
-  background: var(--button);
+  width: 0;
+  flex: 1;
+  min-width: 4.5em;
   font-variant-numeric: tabular-nums;
 }
 
-.history,
-.plan {
-  width: 100%;
-  max-width: 480px;
+.weight select {
+  padding-inline: var(--s3);
 }
 
-.history[hidden],
-.plan[hidden] {
-  display: none;
+@media (min-width: 700px) {
+  .set-row {
+    grid-template-columns: 1fr auto auto;
+  }
+
+  .set-row #exercise {
+    grid-column: auto;
+  }
+
+  .weight input {
+    width: 5.5em;
+    flex: none;
+  }
 }
 
-.plan {
+/* Camera setup steps and the rare camera tools, one disclosure. */
+.setup-guide {
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+
+.setup-guide summary {
+  min-height: var(--control-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.setup-guide .setup-steps {
+  margin-bottom: var(--s3);
+}
+
+.tools-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s2);
+}
+
+.tools-row button {
+  padding-inline: var(--s2);
+  font-size: var(--t-meta);
+  line-height: 1.2;
+}
+
+/* ---- Between sessions: Plan | History ---- */
+
+/* Two segments, each its own bordered button. */
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s1);
+}
+
+.tabs button[aria-expanded="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.plan,
+.history {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s3);
+}
+
+.plan-sides {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.plan-card h2 {
+  margin: 0;
+  font-size: var(--t-meta);
+  color: var(--side);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.plan-card .next {
+  font-size: var(--t-title);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.plan-card .adherence {
+  font-size: var(--t-meta);
+}
+
+.meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-meta);
+}
+
+.plan-details summary {
+  min-height: var(--control-h);
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: var(--t-meta);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.plan-details .meta {
+  margin-bottom: var(--s3);
+}
+
+.plan-details .legend {
+  margin-bottom: var(--s2);
+}
+
+/* A collapsed Details ends the card: its 48px summary already leaves room under the text. */
+.plan-card:has(> .plan-details:not([open])) {
+  padding-bottom: 0;
+}
+
+.plan-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
 }
 
 .plan-setting {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--s2);
   font-weight: 600;
 }
 
 .plan-setting input[type="range"] {
   width: 100%;
+  min-height: var(--control-h);
+  margin: 0;
   accent-color: var(--accent);
 }
 
@@ -312,66 +695,31 @@ button:disabled {
 
 .weekdays legend {
   padding: 0;
-  margin-bottom: 6px;
+  margin-bottom: var(--s2);
 }
 
 .weekday-list {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: var(--s1);
 }
 
 .weekday-list button {
-  flex: 1;
   min-width: 0;
-  padding: 10px 0;
+  padding: 0;
+  font-size: var(--t-meta);
 }
 
 .weekday-list button[aria-pressed="true"] {
   background: var(--accent);
-  color: #0b1a12;
-}
-
-.plan-card {
-  padding: 12px;
-  border-radius: 8px;
-  background: #1b1f25;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  line-height: 1.45;
-}
-
-.plan-card h2 {
-  margin: 0;
-  font-size: 0.85rem;
-  color: var(--side);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.plan-card .next {
-  font-weight: 700;
-  font-size: 1.05rem;
-}
-
-.plan-card .meta {
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.plan-card .adherence {
-  font-size: 0.85rem;
-}
-
-.plan-card .misfit {
-  color: #f28b82;
-  font-size: 0.85rem;
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 
 .legend {
   display: flex;
-  gap: 14px;
-  font-size: 0.8rem;
+  gap: var(--s4);
+  font-size: var(--t-caption);
   color: var(--muted);
 }
 
@@ -387,18 +735,17 @@ button:disabled {
 
 .chart {
   width: 100%;
+  max-width: 420px;
   height: auto;
-  --fatigue: #f28b82;
-  --adaptation: #4cc38a;
 }
 
 .chart .axis {
-  stroke: #3a414a;
+  stroke: var(--line);
 }
 
 .chart .label {
   fill: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .chart .label.end {
@@ -449,28 +796,36 @@ button:disabled {
 }
 
 .history-list {
-  margin: 0 0 12px;
+  margin: 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.history-list li {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #1b1f25;
-  font-size: 0.9rem;
-  line-height: 1.45;
+  gap: var(--s2);
 }
 
 .history-list .day {
-  font-weight: 700;
+  margin-bottom: var(--s2);
+  font-weight: 600;
 }
 
+/* Side | load × reps | best speed | loss | RIR, aligned down the card. */
 .history-list .set {
+  display: grid;
+  grid-template-columns: 3.25rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr);
+  gap: var(--s2);
+  font-size: var(--t-meta);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.history-head {
+  padding-inline: calc(var(--s4) + 1px);
+}
+
+.history-head .set {
+  font-size: var(--t-caption);
   color: var(--muted);
 }
 
@@ -479,21 +834,66 @@ button:disabled {
   font-weight: 600;
 }
 
-.rir-prompts {
+/* ---- Debug, reached from a quiet link at the bottom ---- */
+
+.page-foot {
+  display: flex;
+  justify-content: center;
+}
+
+.debug {
+  width: 100%;
+  max-width: 560px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
+  gap: var(--s3);
 }
 
-.rir-prompt {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+.debug pre {
+  margin: 0;
+  padding: var(--s3);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-x: auto;
 }
 
-.rir-prompt button:not(.quiet) {
-  min-width: 44px;
+@media (min-width: 700px) {
+  .app-header h1 {
+    font-size: var(--t-title);
+  }
+}
+
+/* Disclosures keep a visible open/closed marker (flex summaries drop the native one). */
+.setup-guide summary,
+.plan-details summary {
+  list-style: none;
+  gap: var(--s2);
+}
+
+.setup-guide summary::-webkit-details-marker,
+.plan-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.setup-guide summary::before,
+.plan-details summary::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-block: 5px solid transparent;
+  border-left: 7px solid currentColor;
+}
+
+.setup-guide[open] summary::before,
+.plan-details[open] summary::before {
+  border-inline: 5px solid transparent;
+  border-block: 7px solid currentColor;
+  border-bottom: 0;
+}
+
+.button-row button {
+  padding-inline: var(--s2);
+  line-height: 1.2;
 }

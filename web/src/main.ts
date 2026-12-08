@@ -74,6 +74,9 @@ const stage = $<HTMLDivElement>("#stage");
 const video = $<HTMLVideoElement>("#video");
 const canvas = $<HTMLCanvasElement>("#overlay");
 const statusEl = $<HTMLParagraphElement>("#status");
+const setupCard = $<HTMLElement>("#setup-card");
+const setupSteps = $<HTMLOListElement>("#setup-steps");
+const setupGuide = $<HTMLDetailsElement>("#setup-guide");
 const startButton = $<HTMLButtonElement>("#start");
 const flipButton = $<HTMLButtonElement>("#flip");
 const calibrateButton = $<HTMLButtonElement>("#calibrate");
@@ -224,6 +227,14 @@ async function startCamera(): Promise<void> {
 
   video.srcObject = stream;
   await video.play();
+  // The first start swaps the setup card for the stage; the setup steps move under the set row with the camera tools.
+  if (!setupCard.hidden) {
+    setupCard.hidden = true;
+    setupGuide.querySelector("summary")!.after(setupSteps);
+    setupGuide.hidden = false;
+    setupGuide.open = false;
+  }
+  document.body.classList.add("running");
   stage.hidden = false;
   stage.classList.toggle("mirrored", facingMode === "user");
   fitStage();
@@ -255,7 +266,7 @@ function fitStage(): void {
   canvas.width = w;
   canvas.height = h;
   const maxWidth = Math.min(document.documentElement.clientWidth - 32, 960);
-  const maxHeight = window.innerHeight * 0.7;
+  const maxHeight = window.innerHeight * 0.62;
   const scale = Math.min(maxWidth / w, maxHeight / h);
   stage.style.width = `${Math.round(w * scale)}px`;
   stage.style.height = `${Math.round(h * scale)}px`;
@@ -908,11 +919,19 @@ endSetButton.addEventListener("click", () => {
   endSets();
   renderHud();
 });
-planToggle.addEventListener("click", () => {
-  planPanel.hidden = !planPanel.hidden;
-  planToggle.setAttribute("aria-expanded", String(!planPanel.hidden));
+/** Plan and History are two tabs: one open at a time, and tapping the open one closes it. */
+function showTab(open: HTMLElement | null): void {
+  for (const [toggle, panel] of [
+    [planToggle, planPanel],
+    [historyToggle, historyPanel],
+  ] as const) {
+    panel.hidden = panel !== open;
+    toggle.setAttribute("aria-expanded", String(panel === open));
+  }
   renderPlan();
-});
+  renderHistory();
+}
+planToggle.addEventListener("click", () => showTab(planPanel.hidden ? planPanel : null));
 thresholdInput.addEventListener("input", () => {
   thresholdValue.textContent = `${thresholdInput.value}%`;
 });
@@ -926,11 +945,7 @@ priorSessionsInput.addEventListener("change", () => {
   savePlanSettings(planSettings);
   updatePlans();
 });
-historyToggle.addEventListener("click", () => {
-  historyPanel.hidden = !historyPanel.hidden;
-  historyToggle.setAttribute("aria-expanded", String(!historyPanel.hidden));
-  renderHistory();
-});
+historyToggle.addEventListener("click", () => showTab(historyPanel.hidden ? historyPanel : null));
 exportHistoryButton.addEventListener("click", () => {
   downloadJson({ ...exportHistory(Object.keys(EXERCISES)), plannedSessions: exportPlannedSessions(Object.keys(EXERCISES)) }, `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
 });
