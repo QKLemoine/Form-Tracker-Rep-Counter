@@ -515,6 +515,9 @@ function describeRisk(risk: number): string {
   return `about ${Math.round(risk * 100)}% chance of going over your limit on some day in the next 2 weeks`;
 }
 
+/** Sides whose plan Details are open, kept across re-renders. */
+const openPlanDetails = new Set<Side>();
+
 function renderPlan(): void {
   thresholdInput.value = String(Math.round(planSettings.threshold * 100));
   thresholdValue.textContent = `${Math.round(planSettings.threshold * 100)}%`;
@@ -537,7 +540,7 @@ function renderPlan(): void {
   if (planPanel.hidden) return;
   if (sidePlans.length === 0) {
     const empty = document.createElement("p");
-    empty.className = "meta";
+    empty.className = "notice info";
     empty.textContent = plansExercise(exercise)
       ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
       : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
@@ -548,7 +551,7 @@ function renderPlan(): void {
     ...sidePlans.map((entry) => {
       const { side, model, plan: p } = entry;
       const card = document.createElement("article");
-      card.className = "plan-card";
+      card.className = "card plan-card";
       card.dataset.side = side;
       const heading = document.createElement("h2");
       heading.textContent = `${capitalized(side)} arm`;
@@ -581,19 +584,32 @@ function renderPlan(): void {
         ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
         : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
       // The running NIS check: recent readings keep landing further from the forecast than its noise allows.
-      const misfit = document.createElement("div");
-      misfit.className = "misfit";
+      const misfit = document.createElement("p");
+      misfit.className = "notice warn misfit";
       misfit.hidden = !model.fit.notFitting;
-      misfit.textContent = `Model not fitting: your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`;
+      const lead = document.createElement("strong");
+      lead.textContent = "Model not fitting.";
+      misfit.append(
+        lead,
+        ` Your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`,
+      );
       const legend = document.createElement("div");
       legend.className = "legend";
-      legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
+      legend.innerHTML = `<span style="--swatch: var(--fatigue)">fatigue</span><span style="--swatch: var(--adaptation)">adaptation</span><span style="--swatch: var(--fg)">session</span>`;
       const forecast = document.createElement("div");
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
       curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
-      card.append(heading, next, adherence, meta, misfit, legend, forecast, curve);
+      // The next session is what matters; how the plan was chosen is for the curious.
+      const details = document.createElement("details");
+      details.className = "plan-details";
+      details.open = openPlanDetails.has(side);
+      details.addEventListener("toggle", () => (details.open ? openPlanDetails.add(side) : openPlanDetails.delete(side)));
+      const summary = document.createElement("summary");
+      summary.textContent = "Details";
+      details.append(summary, meta, legend, forecast, curve);
+      card.append(heading, next, adherence, misfit, details);
       return card;
     }),
   );
