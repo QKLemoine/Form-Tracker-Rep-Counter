@@ -819,17 +819,28 @@ function renderHistory(): void {
   if (historyPanel.hidden) return;
   const days = trainingDays(loadHistory(exercise.name)).slice(-HISTORY_DAYS).reverse();
   historyList.replaceChildren();
+  if (days.length > 0) {
+    const head = document.createElement("li");
+    head.className = "history-head";
+    const row = document.createElement("div");
+    row.className = "set";
+    row.append(...["Side", "Load × reps", "Best", "Loss", "RIR"].map((text) => Object.assign(document.createElement("span"), { textContent: text })));
+    head.append(row);
+    historyList.append(head);
+  }
   if (days.length === 0) {
     const empty = document.createElement("li");
+    empty.className = "notice info";
     empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet.`;
     historyList.append(empty);
     return;
   }
   for (const { day, sets } of days) {
     const item = document.createElement("li");
+    item.className = "card";
     const heading = document.createElement("div");
     heading.className = "day";
-    heading.textContent = day;
+    heading.textContent = new Date(`${day}T00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
     item.append(heading);
     for (const set of sets) {
       const line = document.createElement("div");
@@ -838,8 +849,13 @@ function renderHistory(): void {
       side.dataset.side = set.side;
       side.textContent = capitalized(set.side);
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      const reserve = set.rir === undefined ? "" : ` · ${set.rir}${set.rir === RIR_MAX ? "+" : ""} in reserve`;
-      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}${reserve}`);
+      const cells = [
+        `${formatWeight(set.load)} × ${set.reps.length}`,
+        `${Math.round(best)}°/s`,
+        `−${percentText(set.velocityLoss)}`,
+        set.rir === undefined ? "" : `RIR ${set.rir}${set.rir === RIR_MAX ? "+" : ""}`,
+      ].map((text) => Object.assign(document.createElement("span"), { textContent: text }));
+      line.append(side, ...cells);
       item.append(line);
     }
     historyList.append(item);
