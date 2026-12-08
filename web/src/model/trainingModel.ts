@@ -11,6 +11,17 @@
  *   that. Lighter warm-up sets before it are not readiness measurements, but they are fresh, so
  *   they help measure the slope.
  *
+ * The reading's noise is set per day (readinessNoise), as a fraction of speed: from how much the
+ * day's reps scatter about their sets' fitted lines, for as many reps as the reading is read
+ * from, times factors for how well those reps were seen (filled-in frames, confidence, camera
+ * angle) and the frame rate. The variance R is that fraction times the speed the model predicted
+ * for the day, not the speed measured, which would bias the fit toward slow readings. Days logged
+ * before history v2 have no quality records and keep the old fixed 8%.
+ *
+ * Whether the model still fits is watched with the normalised innovation squared (NIS) of each
+ * reading: about 1 on average when the model and R are right. A run of readings that average
+ * well above what chance allows means the forecasts are off (modelFit).
+ *
  * The slope is fitted on fresh sets only (warm-ups and each day's first working set), over the
  * 8 weeks up to each day, and from the spread of weights within a day where the log has it.
  * Pooling every set ever logged would mix in sets slowed by earlier sets the same day, and
@@ -22,13 +33,35 @@
  */
 
 import { dayKey, referenceLoad } from "../history";
-import { baselineVelocity, setDoses, type SetRecord } from "../sets";
+import { baselineVelocity, setDoses, type RepQuality, type SetRecord } from "../sets";
 import { load, save } from "../storage";
 import { FitnessFatigueModel, type TrainingDose } from "./fitnessFatigue";
 import { DOSE_SCALE, LEARNING_PRESCRIPTION, prescriptionDose, spreadWeekdays, type Plan, type Prescription } from "./planner";
 
-/** Rep-to-rep speed noise as a fraction of speed, for a side-on camera; R is this squared times speed squared. */
+/** Readiness noise as a fraction of speed for a day without quality records (logged before history v2). */
 const READINESS_NOISE = 0.08;
+/**
+ * Rep-to-rep speed noise, as a fraction of speed, that a day's own scatter is pooled with, and the
+ * degrees of freedom it counts for: a few reps alone could read implausibly quiet. Provisional
+ * until a ground-truth study (audit R1).
+ */
+const REP_NOISE_PRIOR = 0.04;
+const REP_NOISE_PRIOR_DOF = 2;
+/** The least readiness noise, as a fraction of speed, a day's scatter is read as, however clean its reps, before quality factors. */
+const MIN_READINESS_NOISE = 0.03;
+/** Confidence (0-1) at and above which a rep's joints count as clearly seen, and the least it is read as. */
+const GOOD_CONFIDENCE = 0.9;
+const MIN_CONFIDENCE = 0.3;
+/** Frame rate reps are timed well at; slower ones are noisier, up to MAX_FPS_FACTOR. */
+const REFERENCE_FPS = 30;
+const MAX_FPS_FACTOR = 2;
+/** Camera angle assumed for a rep that recorded none: the most the view gate lets through (view.ts SIDE_ON_MAX_YAW). */
+const UNKNOWN_YAW = 30;
+/** Readings the NIS check averages over, the fewest it judges, and the chance of a false alarm it allows. */
+const NIS_WINDOW = 8;
+const NIS_MIN_READINGS = 4;
+/** One-sided 95% standard normal quantile, for the chi-square bound. */
+const Z_95 = 1.645;
 /** R is multiplied by this when the weight differs from the reference and the slope is not known yet. */
 const UNCORRECTED_LOAD_INFLATION = 4;
 /** Sessions on one side before the planner's prescriptions are used instead of the learning default. */
@@ -47,8 +80,81 @@ export interface ModelDay {
   dose: TrainingDose;
   /** Readiness at the reference load, deg/s. */
   readiness: number;
-  /** Measurement variance of `readiness`. */
-  R: number;
+  /** Measurement noise of `readiness`, as a fraction of speed: R is its square times the predicted speed squared (readinessVariance). */
+  noise: number;
+}
+
+/** R, the measurement variance of a day's reading, in (deg/s)²: its noise times the speed the model predicted, or the reading if no prediction is usable. */
+export function readinessVariance(day: Pick<ModelDay, "noise" | "readiness">, predicted: number): number {
+  const speed = Number.isFinite(predicted) && predicted > 0 ? predicted : day.readiness;
+  return (day.noise * speed) ** 2;
+}
+
+/** How much a rep's measurement quality widens its noise: filled-in frames, low confidence, an angled view, a slow frame rate. */
+function qualityFactor(quality: RepQuality): number {
+  const frames = quality.observedFrames + quality.interpolatedFrames;
+  const interpolated = frames > 0 ? Math.min(0.75, quality.interpolatedFrames / frames) : 0;
+  const confidence = quality.meanConfidence === null ? 1 : Math.max(1, GOOD_CONFIDENCE / Math.max(MIN_CONFIDENCE, quality.meanConfidence));
+  const yaw = ((quality.yaw ?? UNKNOWN_YAW) * Math.PI) / 180;
+  const view = 1 / Math.cos(Math.min(yaw, Math.PI / 3));
+  const fps = quality.fps > 0 ? Math.min(MAX_FPS_FACTOR, Math.max(1, Math.sqrt(REFERENCE_FPS / quality.fps))) : MAX_FPS_FACTOR;
+  return (confidence * view * fps) / Math.sqrt(1 - interpolated);
+}
+
+/**
+ * Sampling factor of the readiness reading: a set's baseline is its fitted line at the first rep,
+ * whose standard error is the rep noise times sqrt(1/n + x̄²/Σ(x - x̄)²) for reps 0..n-1.
+ */
+function baselineFactor(n: number): number {
+  if (n < 3) return 1;
+  const mean = (n - 1) / 2;
+  const sxx = (n * (n * n - 1)) / 12;
+  return Math.sqrt(1 / n + (mean * mean) / sxx);
+}
+
+/**
+ * A day's readiness noise, as a fraction of speed, from the scatter of its reps (each set's
+ * velocitySigma over its baseline, pooled over the day's sets and with REP_NOISE_PRIOR), the
+ * readiness set's rep count, floored at MIN_READINESS_NOISE, then times its reps' quality and frame-rate factors. A day with no quality records,
+ * logged before history v2, keeps READINESS_NOISE.
+ */
+export function readinessNoise(daySets: readonly SetRecord[], first: SetRecord): number {
+  const qualities = first.reps.map((rep) => rep.quality).filter((q): q is RepQuality => q !== undefined);
+  if (qualities.length === 0) return READINESS_NOISE;
+  let squares = REP_NOISE_PRIOR ** 2 * REP_NOISE_PRIOR_DOF;
+  let dof = REP_NOISE_PRIOR_DOF;
+  for (const set of daySets) {
+    const baseline = baselineVelocity(set.reps);
+    if (set.velocitySigma === null || set.reps.length < 3 || !(baseline! > 0)) continue;
+    squares += (set.velocitySigma / baseline!) ** 2 * (set.reps.length - 2);
+    dof += set.reps.length - 2;
+  }
+  const quality = qualities.reduce((sum, q) => sum + qualityFactor(q), 0) / qualities.length;
+  return Math.max(MIN_READINESS_NOISE, Math.sqrt(squares / dof) * baselineFactor(first.reps.length)) * quality;
+}
+
+/** Whether the model fits the readings: the mean NIS of the last few, against what chance allows. */
+export interface ModelFit {
+  /** Mean NIS of the last NIS_WINDOW readings (about 1 when the model fits), or null before any. */
+  meanNis: number | null;
+  /** Readings averaged. */
+  readings: number;
+  /** True once at least NIS_MIN_READINGS readings average above the 95% chi-square bound: the forecasts are off. */
+  notFitting: boolean;
+}
+
+/** The 95% point of a chi-square with k degrees of freedom, divided by k (Wilson-Hilferty). */
+function chiSquareMean95(k: number): number {
+  const a = 2 / (9 * k);
+  return (1 - a + Z_95 * Math.sqrt(a)) ** 3;
+}
+
+/** The running NIS check over a side's readings, oldest first. */
+export function modelFit(nis: readonly number[]): ModelFit {
+  const recent = nis.filter(Number.isFinite).slice(-NIS_WINDOW);
+  if (recent.length === 0) return { meanNis: null, readings: 0, notFitting: false };
+  const meanNis = recent.reduce((sum, v) => sum + v, 0) / recent.length;
+  return { meanNis, readings: recent.length, notFitting: recent.length >= NIS_MIN_READINGS && meanNis > chiSquareMean95(recent.length) };
 }
 
 /** Index of a day's first working set: the first not lighter than a warm-up. Sets are in time order. */
@@ -119,13 +225,13 @@ export function modelDays(sets: readonly SetRecord[], side: SetRecord["side"]): 
     const speed = baselineVelocity(first.reps)!;
     const offRef = first.load !== null && reference !== null && first.load !== reference;
     const readiness = offRef && slope !== null ? speed + slope * (reference! - first.load!) : speed;
-    const R = (READINESS_NOISE * speed) ** 2 * (offRef && slope === null ? UNCORRECTED_LOAD_INFLATION : 1);
+    const noise = readinessNoise(daySets, first) * (offRef && slope === null ? Math.sqrt(UNCORRECTED_LOAD_INFLATION) : 1);
     const doses = daySets.map((set) => setDoses(set, reference));
     const dose = {
       stimulus: doses.reduce((sum, d) => sum + d.stimulus, 0) * DOSE_SCALE,
       fatigue: doses.reduce((sum, d) => sum + d.fatigue, 0) * DOSE_SCALE,
     };
-    return { day, dose, readiness, R };
+    return { day, dose, readiness, noise };
   });
 }
 
@@ -137,6 +243,8 @@ export interface SideModel {
   /** Model fatigue dose of the 7 days before startDate. */
   recentWeeklyDose: number;
   learning: boolean;
+  /** Whether the model fits the side's readings. */
+  fit: ModelFit;
 }
 
 const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
@@ -163,7 +271,7 @@ function preload(model: FitnessFatigueModel, sessionsPerWeek: number): void {
 export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side"], now: Date, priorSessionsPerWeek = 0): SideModel {
   const days = modelDays(sets, side);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (days.length === 0) return { model: new FitnessFatigueModel(), startDate: today, sessions: 0, recentWeeklyDose: 0, learning: true };
+  if (days.length === 0) return { model: new FitnessFatigueModel(), startDate: today, sessions: 0, recentWeeklyDose: 0, learning: true, fit: modelFit([]) };
 
   const scale = days[0].readiness / 200;
   const model = new FitnessFatigueModel({
@@ -179,9 +287,10 @@ export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side
   const trainedToday = byDay.has(dayKey(today.getTime()));
   const startDate = trainedToday ? addDays(today, 1) : today;
   const fatigueDoses: number[] = [];
+  const nis: number[] = [];
   for (let date = parseDay(days[0].day); date < startDate; date = addDays(date, 1)) {
     const record = byDay.get(dayKey(date.getTime()));
-    if (record) model.observe(record.readiness, record.R);
+    if (record) nis.push(model.observe(record.readiness, readinessVariance(record, model.readiness().mean)).nis);
     model.stepDay(record?.dose ?? 0);
     fatigueDoses.push(record?.dose.fatigue ?? 0);
   }
@@ -191,6 +300,7 @@ export function buildSideModel(sets: readonly SetRecord[], side: SetRecord["side
     sessions: days.length,
     recentWeeklyDose: fatigueDoses.slice(-7).reduce((sum, d) => sum + d, 0),
     learning: days.length < LEARNING_SESSIONS,
+    fit: modelFit(nis),
   };
 }
 

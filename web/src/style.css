@@ -359,6 +359,11 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+.plan-card .misfit {
+  color: #f28b82;
+  font-size: 0.85rem;
+}
+
 .legend {
   display: flex;
   gap: 14px;

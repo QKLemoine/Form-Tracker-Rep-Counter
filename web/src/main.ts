@@ -486,6 +486,11 @@ function renderPlan(): void {
       meta.textContent = p.learning
         ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
         : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
+      // The running NIS check: recent readings keep landing further from the forecast than its noise allows.
+      const misfit = document.createElement("div");
+      misfit.className = "misfit";
+      misfit.hidden = !model.fit.notFitting;
+      misfit.textContent = `Model not fitting: your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`;
       const legend = document.createElement("div");
       legend.className = "legend";
       legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
@@ -494,7 +499,7 @@ function renderPlan(): void {
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
       curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
-      card.append(heading, next, meta, legend, forecast, curve);
+      card.append(heading, next, meta, misfit, legend, forecast, curve);
       return card;
     }),
   );
