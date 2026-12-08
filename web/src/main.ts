@@ -5,7 +5,8 @@ import { angleFrames, angleMatchPercent, angleRepDistance, collectingGoldenReps,
 import { DEFAULT_CALIBRATION_CONFIG } from "./calibration";
 import { DEFAULT_EXERCISE, EXERCISES, SIDES, type AngleRange, type Side } from "./exercises";
 import { matchPercent, mostTypicalRep, repDistance, torsoSwing } from "./formScoring";
-import { PoseDetector, type Pose } from "./pose";
+import { PoseDetector, type ModelVariant, type Pose } from "./pose";
+import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
@@ -27,8 +28,10 @@ import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
 import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
-import { MotionTracker, type SideSnapshot } from "./tracking";
+import { MotionTracker, trackingConfigFor, type SideSnapshot } from "./tracking";
+import { FrameClock } from "./frameClock";
 import { repVelocity, type RepVelocity } from "./velocity";
+import { SIDE_ON_MAX_YAW, type RepView } from "./view";
 
 /** Time to step back from the phone before recording or calibrating starts. */
 const COUNTDOWN_MS = 5000;
@@ -41,8 +44,10 @@ const SIDE_COLOR: Record<Side, string> = { left: "#6cb6ff", right: "#ffd166" };
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
 const HISTORY_DAYS = 14;
-/** The pose model PoseDetector loads by default, as recorded in PoseTrack headers. */
-const POSE_SOURCE = "mediapipe-pose-full";
+/** The pose model the page loads; tracking uses its visibility thresholds. */
+const POSE_MODEL: ModelVariant = "full";
+/** That model, as recorded in PoseTrack headers: variant and the start of its pinned hash. */
+const POSE_SOURCE = poseSource(POSE_MODEL);
 
 /**
  * Which scorer the page shows and records golden reps for: joint angles by default, or the older
@@ -110,7 +115,7 @@ type Session =
 const CALIBRATION_WAIT_MS = 20000;
 
 let exercise = EXERCISES[DEFAULT_EXERCISE];
-let tracker = new MotionTracker(exercise);
+let tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
 let snapshots: Record<Side, SideSnapshot> | null = null;
 const noDistances = (): Record<Side, Record<Scorer, number | null>> => ({ left: { angle: null, position: null }, right: { angle: null, position: null } });
 /** Distance of each side's last completed rep from each scorer's golden rep, once there is one. */
@@ -130,6 +135,7 @@ let notice: { text: string; until: number } | null = null;
 let landmarkRecording: { startedAt: number; frames: RecordedFrame[] } | null = null;
 let frameIntervalMs = 0;
 let lastFrameAt = 0;
+const frameClock = new FrameClock();
 
 /** Each side's sets, timed on the wall clock so logged sets carry real dates. */
 const newSetTrackers = (): Record<Side, SetTracker> => ({ left: new SetTracker("left"), right: new SetTracker("right") });
@@ -137,6 +143,8 @@ let setTrackers = newSetTrackers();
 /** Each side's last rep's velocity, and where its set stands. Cleared when the set ends. */
 let lastVelocity: Record<Side, RepVelocity | null> = { left: null, right: null };
 let lastRepUpdate: Record<Side, RepUpdate | null> = { left: null, right: null };
+/** Each side's last rep's camera view; a rep filmed too far from side-on gets no velocity. */
+let lastView: Record<Side, RepView | null> = { left: null, right: null };
 /** The weight entered for the current exercise, in kg, and the unit it is shown in. */
 let loadPreference: LoadPreference = loadLoadPreference(exercise.name);
 
@@ -205,7 +213,7 @@ async function startCamera(): Promise<void> {
 
   try {
     setStatus("Loading pose model…");
-    detectorPromise ??= PoseDetector.create();
+    detectorPromise ??= PoseDetector.create(POSE_MODEL);
     detector = await detectorPromise;
   } catch (err) {
     detectorPromise = null;
@@ -329,9 +337,10 @@ function logSet(set: SetRecord | null): void {
   if (!set) return;
   lastRepUpdate[set.side] = null;
   lastVelocity[set.side] = null;
+  lastView[set.side] = null;
   if (set.reps.length < MIN_SET_REPS) return;
   const added = addSets(exercise.name, [set]);
-  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
   renderHistory();
   schedulePlans();
 }
@@ -477,6 +486,11 @@ function renderPlan(): void {
       meta.textContent = p.learning
         ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
         : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
+      // The running NIS check: recent readings keep landing further from the forecast than its noise allows.
+      const misfit = document.createElement("div");
+      misfit.className = "misfit";
+      misfit.hidden = !model.fit.notFitting;
+      misfit.textContent = `Model not fitting: your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`;
       const legend = document.createElement("div");
       legend.className = "legend";
       legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
@@ -485,7 +499,7 @@ function renderPlan(): void {
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
       curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
-      card.append(heading, next, meta, legend, forecast, curve);
+      card.append(heading, next, meta, misfit, legend, forecast, curve);
       return card;
     }),
   );
@@ -497,9 +511,19 @@ function endSets(): void {
 
 /** Measure a completed rep's velocity and add it to its side's set. */
 function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]>, snap: SideSnapshot): void {
-  const velocity = repVelocity(rep, exercise, side, snap.range);
+  lastView[side] = snap.completedRepView;
+  if (!snap.completedRepView?.sideOn) {
+    // Off side-on the speed reads high by a factor that grows with the angle, so the rep is left out of the set.
+    lastVelocity[side] = null;
+    const yaw = snap.completedRepView?.yawDegrees;
+    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn so your side faces the camera.`);
+    return;
+  }
+  const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
   if (!velocity) return;
-  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
+  setTrackers[side].calibrated = snap.calibrated;
+  const context = { yaw: snap.completedRepView.yawDegrees, delegate: detector?.delegate ?? null, modelSource: POSE_SOURCE };
+  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg, context);
   logSet(update.ended);
   lastVelocity[side] = velocity;
   lastRepUpdate[side] = update;
@@ -509,6 +533,10 @@ function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
   for (const side of SIDES) logSet(setTrackers[side].tick(Date.now()));
   for (const side of SIDES) {
     reportCalibration(side, snaps);
+    if (snaps[side].failedRep) {
+      setTrackers[side].calibrated = snaps[side].calibrated;
+      logSet(setTrackers[side].addFailedRep(Date.now()));
+    }
     const rep = snaps[side].completedRep;
     if (!rep) continue;
     trackVelocity(side, rep, snaps[side]);
@@ -558,7 +586,7 @@ function renderHud(): void {
     const progress = snap?.calibrationProgress;
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : "–";
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : lastView[side]?.sideOn === false ? "turn side-on" : "–";
     els.loss.textContent = update ? percentText(update.velocityLoss) : "–";
     const stop = update?.stop ?? false;
     els.panel.classList.toggle("stop", stop);
@@ -629,7 +657,7 @@ function renderDebug(): void {
       `  joint visibility  ${snap.jointVisibility?.map((v) => v.toFixed(2)).join("  ") ?? "–"}`,
       `  angle  3D raw ${n(snap.rawAngle, 1)}   smoothed ${n(snap.angle, 1)}   2D ${n(snap.angle2d, 1)}${snap.implausibleJump ? "   JUMP IGNORED" : ""}`,
       `  range  ${describeRange(snap.range)} ${snap.calibrated ? "(calibrated)" : "(default)"}${snap.calibrationProgress ? ` learning ${snap.calibrationProgress.reps}/${snap.calibrationProgress.needed}` : ""}   bar ${n(snap.percent)}%`,
-      `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}`,
+      `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}   view ${n(lastView[side]?.yawDegrees ?? null)}° from side-on (max ${SIDE_ON_MAX_YAW}°)`,
     );
     const v = lastVelocity[side];
     if (v) {
@@ -732,13 +760,15 @@ window.addEventListener("error", (event) => reportError(event.error ?? event.mes
 window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
 
 /** Runs once per new camera frame. A throw is shown, and the next frame is still requested. */
-function onFrame(): void {
-  runFrame(processFrame, reportError, () => video.requestVideoFrameCallback(onFrame));
+function onFrame(_callbackTime: number, timing: VideoFrameCallbackMetadata): void {
+  runFrame(() => processFrame(timing), reportError, () => video.requestVideoFrameCallback(onFrame));
 }
 
-function processFrame(): void {
+function processFrame(timing: VideoFrameCallbackMetadata): void {
   if (detector && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
     const now = performance.now();
+    // Tracking runs on when the frame was taken; timers the page shows run on now.
+    const frameTime = frameClock.time(timing, now);
     if (lastFrameAt) frameIntervalMs = frameIntervalMs ? frameIntervalMs * 0.9 + (now - lastFrameAt) * 0.1 : now - lastFrameAt;
     lastFrameAt = now;
 
@@ -749,12 +779,12 @@ function processFrame(): void {
       else tracker.recalibrate();
     }
 
-    const pose: Pose | null = detector.detect(video, now);
-    snapshots = tracker.update(pose, now, { width: canvas.width, height: canvas.height });
+    const pose: Pose | null = detector.detect(video, frameTime);
+    snapshots = tracker.update(pose, frameTime, { width: canvas.width, height: canvas.height });
     handleSnapshots(snapshots, now);
 
     if (landmarkRecording) {
-      landmarkRecording.frames.push(recordFrame(pose, now - landmarkRecording.startedAt));
+      landmarkRecording.frames.push(recordFrame(pose, Math.max(0, frameTime - landmarkRecording.startedAt)));
       if (now - landmarkRecording.startedAt >= MAX_LANDMARK_RECORDING_MS) saveLandmarkRecording();
     }
 
@@ -855,7 +885,7 @@ exerciseSelect.addEventListener("change", () => {
   renderWeight();
   renderHistory();
   updatePlans();
-  tracker = new MotionTracker(exercise);
+  tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
   snapshots = null;
   lastDistance = noDistances();
   golden = loadGolden(exercise.name);

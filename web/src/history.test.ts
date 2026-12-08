@@ -24,6 +24,8 @@ const set = (startedAt: number, load: number | null = 10, side: "left" | "right"
     { t: startedAt + 20000, velocity: 80, concentricMs: 750, romDegrees: 60 },
   ],
   velocityLoss: 0.2,
+  failed: false,
+  velocitySigma: null,
 });
 
 let items: Map<string, string>;
@@ -32,6 +34,7 @@ function stubStorage(overrides: Partial<Storage> = {}) {
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => items.get(k) ?? null,
     setItem: (k: string, v: string) => void items.set(k, v),
+    removeItem: (k: string) => void items.delete(k),
     ...overrides,
   });
 }
@@ -87,7 +90,7 @@ describe("the log", () => {
   });
 
   it("keeps every good set when one stored set is malformed", () => {
-    const key = "form-trainer:history:v1:bicep_curl";
+    const key = "form-trainer:history:v2:bicep_curl";
     const good = Array.from({ length: 50 }, (_, i) => set(1000 * (i + 1)));
     const stored = JSON.stringify([...good.slice(0, 25), { ...set(999_999), velocityLoss: null }, ...good.slice(25)]);
     items.set(key, stored);
@@ -100,7 +103,7 @@ describe("the log", () => {
   });
 
   it("never writes over a stored log that is not a list of sets", () => {
-    const key = "form-trainer:history:v1:bicep_curl";
+    const key = "form-trainer:history:v2:bicep_curl";
     items.set(key, "{truncated");
     expect(addSets("bicep_curl", [set(1)], 7)).toBeNull();
     expect(items.get(key)).toBe("{truncated");
@@ -116,7 +119,7 @@ describe("the log", () => {
   it("keeps the log before each write under a backup key", () => {
     addSets("bicep_curl", [set(1000)]);
     addSets("bicep_curl", [set(2000)]);
-    expect(parseSets(items.get("form-trainer:history:v1:bicep_curl:backup") ?? null)).toEqual([set(1000)]);
+    expect(parseSets(items.get("form-trainer:history:v2:bicep_curl:backup") ?? null)).toEqual([set(1000)]);
   });
 
   it("round-trips through export and import", () => {

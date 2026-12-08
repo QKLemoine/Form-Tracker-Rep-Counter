@@ -36,9 +36,10 @@ To support advanced spatiotemporal analytics, I refactored the original monolith
    ```bash
    python3 -m venv venv
    source venv/bin/activate
-   pip install -r requirements.txt
+   pip install -r requirements.lock
+   pip install --no-deps -e .
    ```
-   This installs the pinned dependencies and the app itself in editable mode (`requirements.txt` includes `-e .`).
+   `requirements.lock` pins every dependency to the exact version last tested; the second line installs the app itself in editable mode. (`pip install -r requirements.txt` installs the newest versions within the allowed ranges instead.)
 
    On Linux, mediapipe also needs the system EGL/GLES libraries. On Ubuntu/Debian: `sudo apt-get install libegl1 libgles2`. (macOS needs nothing extra.)
 3. Run it from the repo root, either via the console script or as a module:
@@ -47,7 +48,7 @@ To support advanced spatiotemporal analytics, I refactored the original monolith
    # or
    python -m src.trainer_app
    ```
-   The first run needs an internet connection: it downloads MediaPipe's pose model (~9 MB) to `~/.cache/form-trainer/` (or `$XDG_CACHE_HOME/form-trainer/`). Later runs reuse the cached copy and work offline.
+   The default (full) pose model is vendored in `web/public/models/`, so no download is needed. The lite and heavy models are downloaded on first use to `~/.cache/form-trainer/` (or `$XDG_CACHE_HOME/form-trainer/`). Every model is pinned to one file by its SHA-256 (`POSE_MODELS` in `src/core/PoseEstimationModule.py`, the same table as `web/src/poseModels.json`), and a file that doesn't match is refused.
 4. Controls:
    - `g` — start/stop recording a "golden" rep (the reference form to score against).
    - `q` — quit.
@@ -168,11 +169,12 @@ Open the `Network:` URL it prints (e.g. `https://192.168.x.x:5173/`) on a phone 
 Install dev dependencies and run the test suite from the repo root:
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements.lock
+pip install --no-deps -e .
 pytest
 ```
 
-The pose-estimation smoke test loads the real model, so the first test run also needs internet to download it (see [How to Run](#how-to-run)).
+The pose-estimation smoke test loads the real (vendored) full model.
 
 The web app has its own unit tests, including replays of real landmark recordings in `web/src/fixtures/`:
 

@@ -166,6 +166,24 @@ h1 {
   color: #f28b82;
 }
 
+/* Where to put the phone: velocity is only measured from the side. */
+.setup-guide {
+  max-width: 34rem;
+  margin: 0 auto;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.setup-guide summary {
+  cursor: pointer;
+  text-align: center;
+}
+
+.setup-guide ol {
+  margin: 6px 0 0;
+  padding-left: 1.4em;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -338,6 +356,11 @@ button:disabled {
 
 .plan-card .meta {
   color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.plan-card .misfit {
+  color: #f28b82;
   font-size: 0.85rem;
 }
 

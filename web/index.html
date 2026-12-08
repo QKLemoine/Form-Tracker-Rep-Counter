@@ -38,6 +38,14 @@
         </div>
       </div>
       <p id="status" class="status" role="status">Tap Start to turn on the camera. Video stays on this device.</p>
+      <details id="setup-guide" class="setup-guide" open>
+        <summary>Camera setup</summary>
+        <ol>
+          <li>Prop the phone up about 2–3 m away, at the height of the joint you're training (chest height for a curl), in portrait.</li>
+          <li>Turn so the side you're training faces the phone: side-on, not facing it. Speed is only measured within about 30° of side-on.</li>
+          <li>Keep the whole limb, and your shoulder and hip, in the picture, and stay put through the set.</li>
+        </ol>
+      </details>
       <div class="controls">
         <button id="start" type="button">Start camera</button>
         <select id="exercise" aria-label="Exercise"></select>
@@ -93,7 +101,7 @@
           <button id="import-history" type="button">Import history</button>
           <input id="import-file" type="file" accept="application/json,.json" hidden />
         </div>
-        <p class="debug-help">Every finished set of 2 or more reps is logged on this device: weight, and each rep's speed. Film side-on: from the front, speed readings are too noisy to judge fatigue by.</p>
+        <p class="debug-help">Every finished set of 2 or more reps is logged on this device: weight, and each rep's speed. Film side-on: reps more than about 30° from side-on are counted but not timed.</p>
       </section>
       <section id="debug" class="debug" hidden>
         <pre id="debug-text">Start the camera to see tracking values.</pre>

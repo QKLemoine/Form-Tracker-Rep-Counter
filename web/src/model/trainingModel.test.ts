@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SET_CONFIG, SetTracker, type SetRecord } from "../sets";
+import { DEFAULT_SET_CONFIG, SetTracker, velocitySigma, type RepQuality, type SetRecord } from "../sets";
 import { EXERCISES } from "../exercises";
 import type { RepVelocity } from "../velocity";
 import { DEFAULT_PLANNER_CONFIG, plan, type Plan } from "./planner";
@@ -11,6 +11,9 @@ import {
   loadTodaySession,
   loadVelocitySlope,
   modelDays,
+  modelFit,
+  readinessNoise,
+  readinessVariance,
   plansExercise,
   savePlanSettings,
   saveTodaySession,
@@ -29,6 +32,8 @@ function set(date: Date, speed: number, load: number | null, reps = 8, drop = 3,
     load,
     reps: Array.from({ length: reps }, (_, i) => ({ t: t + i * 3000, velocity: speed - drop * i, concentricMs: 800, romDegrees: 60 })),
     velocityLoss: (drop * (reps - 1)) / speed,
+    failed: false,
+    velocitySigma: 0,
   };
 }
 const day = (n: number, hour = 18) => new Date(2026, 10, 2 + n, hour);
@@ -81,7 +86,7 @@ describe("modelDays", () => {
   it("trusts an uncorrected off-weight day less", () => {
     const days = modelDays([set(day(0), 110, 12), set(day(1), 110, 12), set(day(2), 110, 14)], "right");
     // Two weights but no falling slope: the 14 kg day can't be corrected.
-    expect(days[2].R).toBeGreaterThan(days[0].R * 3);
+    expect(days[2].noise ** 2).toBeGreaterThan(days[0].noise ** 2 * 3);
   });
 });
 
@@ -92,7 +97,81 @@ describe("modelDays slope window", () => {
     // Day 1 is corrected with the slope from days 0-1; day 80 has no other weight within 8 weeks.
     expect(days[1].readiness).toBeCloseTo(90 + 5 * 2);
     expect(days[3].readiness).toBe(90);
-    expect(days[3].R).toBeCloseTo(days[1].R * 4);
+    expect(days[3].noise ** 2).toBeCloseTo(days[1].noise ** 2 * 4);
+  });
+});
+
+const CLEAN: RepQuality = { observedFrames: 30, interpolatedFrames: 0, meanConfidence: 0.95, fps: 30, droppedFrames: 0, yaw: 5, delegate: "GPU", modelSource: "mediapipe-pose-full@4eaa5eb7a983" };
+
+/** A history v2 set: reps at the given speeds, each with a quality record. */
+function measured(date: Date, velocities: number[], quality: Partial<RepQuality> = {}, load: number | null = 12): SetRecord {
+  const t = date.getTime();
+  const reps = velocities.map((velocity, i) => ({ t: t + i * 3000, velocity, concentricMs: 800, romDegrees: 60, quality: { ...CLEAN, ...quality } }));
+  return { side: "right", startedAt: t, endedAt: t + 3000 * (reps.length - 1), load, reps, velocityLoss: 0.1, failed: false, velocitySigma: velocitySigma(reps) };
+}
+
+describe("readiness noise", () => {
+  const steady = [100, 99, 97, 96, 95, 93];
+  const scattered = [100, 84, 99, 82, 97, 80];
+
+  it("gives a noisier day a larger R", () => {
+    const days = modelDays([measured(day(0), steady), measured(day(1), scattered)], "right");
+    expect(days[1].noise).toBeGreaterThan(days[0].noise * 1.5);
+    expect(readinessVariance(days[1], 100)).toBeGreaterThan(readinessVariance(days[0], 100) * 2);
+  });
+
+  it("widens with filled-in frames, low confidence, an angled view and a slow frame rate", () => {
+    const clean = readinessNoise([measured(day(0), steady)], measured(day(0), steady));
+    for (const worse of [{ interpolatedFrames: 10 }, { meanConfidence: 0.5 }, { yaw: 28 }, { fps: 15 }, { yaw: null }]) {
+      const set = measured(day(0), steady, worse);
+      expect(readinessNoise([set], set)).toBeGreaterThan(clean * 1.1);
+    }
+  });
+
+  it("is smaller than the old fixed 8% for a clean side-on day, but never below its floor", () => {
+    const days = modelDays([measured(day(0), steady)], "right");
+    expect(days[0].noise).toBeLessThan(0.08);
+    const flat = measured(day(0), [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]);
+    expect(readinessNoise([flat, flat, flat, flat], flat)).toBeGreaterThanOrEqual(0.03);
+  });
+
+  it("keeps the old fixed 8% for days logged before history v2", () => {
+    const days = modelDays([set(day(0), 110, 12), set(day(1), 110, 12)], "right");
+    expect(days.map((d) => d.noise)).toEqual([0.08, 0.08]);
+  });
+
+  it("scales R with the predicted speed, not the measured one", () => {
+    const [d] = modelDays([measured(day(0), steady)], "right");
+    expect(readinessVariance(d, 200)).toBeCloseTo((d.noise * 200) ** 2);
+    expect(readinessVariance(d, 200)).toBeCloseTo(readinessVariance(d, 100) * 4);
+    // Without a usable prediction, the reading stands in for it.
+    expect(readinessVariance(d, NaN)).toBeCloseTo((d.noise * d.readiness) ** 2);
+  });
+});
+
+describe("modelFit", () => {
+  it("flags a run of readings well outside what the model expects, and nothing else", () => {
+    expect(modelFit([])).toEqual({ meanNis: null, readings: 0, notFitting: false });
+    expect(modelFit([0.5, 1.4, 0.2, 2.1, 0.9, 1.1]).notFitting).toBe(false);
+    // One surprise among ordinary readings is chance.
+    expect(modelFit([0.5, 1.4, 0.2, 6, 0.9, 1.1, 0.3, 0.8]).notFitting).toBe(false);
+    expect(modelFit([4, 5, 3, 6]).notFitting).toBe(true);
+    // Too few readings to judge.
+    expect(modelFit([9, 9, 9]).notFitting).toBe(false);
+    // Only the last eight count.
+    expect(modelFit([9, 9, 9, 9, 1, 1, 1, 1, 1, 1, 1, 1]).meanNis).toBe(1);
+  });
+
+  it("says the model fits a steady user, and not one whose readings fall away from it", () => {
+    const sessions = [0, 2, 4, 7, 9, 11, 14, 16, 18, 21, 23, 25];
+    const wobble = [0, 1.5, -1, 2, -1.5, 0.5, -0.5, 1, -2, 1.5, 0, -1];
+    const steadyUser = sessions.map((n, i) => measured(day(n), [100, 98, 96, 95, 93].map((v) => v + wobble[i])));
+    expect(buildSideModel(steadyUser, "right", day(27, 9)).fit.notFitting).toBe(false);
+    // From the seventh session on, every reading is 30% slower than before: something the model can't explain.
+    const fallen = sessions.map((n, i) => measured(day(n), [100, 98, 96, 95, 93].map((v) => (v + wobble[i]) * (i >= 6 ? 0.7 : 1))));
+    const fit = buildSideModel(fallen, "right", day(27, 9)).fit;
+    expect(fit.readings).toBe(8);
+    expect(fit.notFitting).toBe(true);
   });
 });
 
@@ -162,6 +241,11 @@ const repAt = (velocity: number): RepVelocity => ({
   meanConcentricVelocity: velocity,
   peakConcentricVelocity: velocity * 1.3,
   distalSpeed: null,
+  observedFrames: 30,
+  interpolatedFrames: 0,
+  meanConfidence: 0.95,
+  fps: 30,
+  droppedFrames: 0,
 });
 
 describe("today's session", () => {
@@ -173,6 +257,7 @@ describe("today's session", () => {
     let stored: TodaySession | null = null;
     const log = [...past];
     const tracker = new SetTracker("right");
+    tracker.calibrated = true;
     for (let k = 0; k < 7; k++) {
       const now = day(18, 9 + k);
       const model = buildSideModel(log, "right", now);
