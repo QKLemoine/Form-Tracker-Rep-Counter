@@ -10,7 +10,7 @@ import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
 import { KG_PER_LB, addSets, dayKey, exportHistory, importHistory, loadHistory, loadLoadPreference, recordRir, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig, type Prescription } from "./model/planner";
 import { doseHooks } from "./model/repsFit";
 import {
   buildSideModel,
@@ -51,7 +51,7 @@ const COUNTDOWN_MS = 5000;
 const GOLDEN_REPS = 3;
 /** Landmark recordings stop by themselves after this long. */
 const MAX_LANDMARK_RECORDING_MS = 60000;
-const SIDE_COLOR: Record<Side, string> = { left: "#6cb6ff", right: "#ffd166" };
+const SIDE_COLOR: Record<Side, string> = { left: "#8ab4f8", right: "#fdd663" };
 /** A "set" of fewer reps is more likely stray movement (walking to the phone) than training, so it isn't logged. */
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
@@ -74,6 +74,10 @@ const stage = $<HTMLDivElement>("#stage");
 const video = $<HTMLVideoElement>("#video");
 const canvas = $<HTMLCanvasElement>("#overlay");
 const statusEl = $<HTMLParagraphElement>("#status");
+const noticeEl = $<HTMLParagraphElement>("#notice");
+const setupCard = $<HTMLElement>("#setup-card");
+const setupSteps = $<HTMLOListElement>("#setup-steps");
+const setupGuide = $<HTMLDetailsElement>("#setup-guide");
 const startButton = $<HTMLButtonElement>("#start");
 const flipButton = $<HTMLButtonElement>("#flip");
 const calibrateButton = $<HTMLButtonElement>("#calibrate");
@@ -101,6 +105,12 @@ const thresholdValue = $<HTMLElement>("#threshold-value");
 const weekdayList = $<HTMLDivElement>("#weekdays");
 const planSides = $<HTMLDivElement>("#plan-sides");
 const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
+const trainTab = $<HTMLButtonElement>("#train-tab");
+const trainView = $<HTMLElement>("#train");
+const appHeader = $<HTMLElement>(".app-header");
+const setCard = $<HTMLElement>("#set-card");
+const tabBar = $<HTMLElement>(".tabbar");
+const historySummary = $<HTMLElement>("#history-summary");
 const sideEls = (side: Side) => ({
   reps: $<HTMLSpanElement>(`#reps-${side}`),
   match: $<HTMLSpanElement>(`#match-${side}`),
@@ -108,7 +118,8 @@ const sideEls = (side: Side) => ({
   loss: $<HTMLSpanElement>(`#loss-${side}`),
   panel: document.querySelector<HTMLElement>(`.panel[data-side="${side}"]`)!,
   note: $<HTMLDivElement>(`#note-${side}`),
-  bar: $<HTMLDivElement>(`#bar-${side}`),
+  /** The ring arc around the rep count: the current rep's progress. */
+  bar: document.querySelector<SVGCircleElement>(`#bar-${side}`)!,
   all: document.querySelectorAll<HTMLElement>(`[data-side="${side}"]`),
 });
 const hud: Record<Side, ReturnType<typeof sideEls>> = { left: sideEls("left"), right: sideEls("right") };
@@ -144,7 +155,7 @@ const otherSide = (side: Side): Side => (side === "left" ? "right" : "left");
 const hasGolden = () => (scorer === "angle" ? SIDES.some((side) => angleGoldens[side]) : golden !== null);
 const percentFor = (kind: Scorer, distance: number) => (kind === "angle" ? angleMatchPercent(distance) : matchPercent(distance));
 let session: Session | null = null;
-let notice: { text: string; until: number } | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let landmarkRecording: { startedAt: number; frames: RecordedFrame[] } | null = null;
 let frameIntervalMs = 0;
 let lastFrameAt = 0;
@@ -200,8 +211,15 @@ function setStatus(text: string, isError = false): void {
   statusEl.classList.toggle("error", isError);
 }
 
-function showNotice(text: string, ms = 4000): void {
-  notice = { text, until: performance.now() + ms };
+type NoticeTone = "info" | "warn" | "danger";
+
+/** An event (a set logged, a rep not used, an error), shown for a while under the status without replacing it. */
+function showNotice(text: string, ms = 4000, tone: NoticeTone = "info"): void {
+  noticeEl.textContent = text;
+  noticeEl.className = `notice ${tone}`;
+  noticeEl.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (noticeEl.hidden = true), ms);
 }
 
 async function startCamera(): Promise<void> {
@@ -224,6 +242,14 @@ async function startCamera(): Promise<void> {
 
   video.srcObject = stream;
   await video.play();
+  // The first start swaps the setup card for the stage; the setup steps move under the set row with the camera tools.
+  if (!setupCard.hidden) {
+    setupCard.hidden = true;
+    setupGuide.querySelector("summary")!.after(setupSteps);
+    setupGuide.hidden = false;
+    setupGuide.open = false;
+  }
+  document.body.classList.add("running");
   stage.hidden = false;
   stage.classList.toggle("mirrored", facingMode === "user");
   fitStage();
@@ -248,14 +274,26 @@ async function startCamera(): Promise<void> {
   }
 }
 
+/** Page side padding (style.css --page-pad) and the vertical room around the stage that fitStage keeps clear. */
+const PAGE_PAD = 20;
+const STATUS_LINE = 22;
+const STAGE_GAPS = 64;
+/** On wide screens, room for a logged-set notice and the reps-in-reserve card (Skip included) above the floating tab bar. */
+const PROMPT_ROOM = 250;
+const WIDE = 720;
+
 /** Size the stage to the video's aspect ratio within the viewport, so the overlay lines up with the video. */
 function fitStage(): void {
   const { videoWidth: w, videoHeight: h } = video;
   if (!w || !h) return;
   canvas.width = w;
   canvas.height = h;
-  const maxWidth = Math.min(document.documentElement.clientWidth - 32, 960);
-  const maxHeight = window.innerHeight * 0.7;
+  const maxWidth = Math.min(document.documentElement.clientWidth - 2 * PAGE_PAD, 960);
+  // Leave room for the header, the status line, the set card and the tab bar, so they show without scrolling.
+  const navRoom = window.innerHeight - tabBar.getBoundingClientRect().top;
+  const under = Math.max(setCard.offsetHeight, document.documentElement.clientWidth >= WIDE ? PROMPT_ROOM : 0);
+  const reserve = appHeader.offsetHeight + STATUS_LINE + under + navRoom + STAGE_GAPS;
+  const maxHeight = Math.max(window.innerHeight - reserve, window.innerHeight * 0.4);
   const scale = Math.min(maxWidth / w, maxHeight / h);
   stage.style.width = `${Math.round(w * scale)}px`;
   stage.style.height = `${Math.round(h * scale)}px`;
@@ -362,7 +400,7 @@ function logSet(set: SetRecord | null): void {
   const planned = sidePlans.find((p) => p.side === set.side)?.planned;
   if (planned?.day === dayKey(set.startedAt)) addPlannedSessions(exercise.name, [{ ...planned, recordedAt: set.startedAt }]);
   const added = addSets(exercise.name, [set]);
-  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`, 4000, added === null ? "warn" : "info");
   if (added !== null) askRir(set);
   renderHistory();
   schedulePlans();
@@ -376,29 +414,38 @@ function askRir(set: SetRecord): void {
   const exerciseName = exercise.name;
   rirPrompts.querySelector(`[data-rir-side="${set.side}"]`)?.remove();
   const row = document.createElement("div");
-  row.className = "rir-prompt";
+  row.className = "card rir-prompt";
   row.dataset.rirSide = set.side;
-  const label = document.createElement("span");
-  label.textContent = `${capitalized(set.side)} set: reps left in reserve?`;
-  row.append(label);
+  const head = document.createElement("div");
+  head.className = "rir-head";
+  const label = document.createElement("p");
+  label.className = "rir-question";
+  const sideName = document.createElement("span");
+  sideName.className = "side-name";
+  sideName.dataset.side = set.side;
+  sideName.textContent = `${capitalized(set.side)} set`;
+  label.textContent = "Reps left in reserve?";
+  const choices = document.createElement("div");
+  choices.className = "rir-choices";
+  row.append(head, label, choices);
   for (const rir of RIR_CHOICES) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = rir === RIR_MAX ? `${rir}+` : String(rir);
     button.addEventListener("click", () => {
       row.remove();
-      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.");
+      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.", 4000, "warn");
       renderHistory();
       schedulePlans();
     });
-    row.append(button);
+    choices.append(button);
   }
   const skip = document.createElement("button");
   skip.type = "button";
-  skip.className = "quiet";
+  skip.className = "quiet skip";
   skip.textContent = "Skip";
   skip.addEventListener("click", () => row.remove());
-  row.append(skip);
+  head.append(sideName, skip);
   rirPrompts.append(row);
 }
 
@@ -489,15 +536,29 @@ function describeRisk(risk: number): string {
   return `about ${Math.round(risk * 100)}% chance of going over your limit on some day in the next 2 weeks`;
 }
 
+/** Shown on a selected training day, so the state isn't colour alone. */
+const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>';
+
+/** The range input's track is teal up to its thumb (style.css reads --fill). */
+function fillRange(input: HTMLInputElement): void {
+  const min = Number(input.min), max = Number(input.max);
+  input.style.setProperty("--fill", `${((Number(input.value) - min) / (max - min)) * 100}%`);
+}
+
+/** Sides whose plan Details are open, kept across re-renders. */
+const openPlanDetails = new Set<Side>();
+
 function renderPlan(): void {
   thresholdInput.value = String(Math.round(planSettings.threshold * 100));
   thresholdValue.textContent = `${Math.round(planSettings.threshold * 100)}%`;
+  fillRange(thresholdInput);
   priorSessionsInput.value = String(Math.min(4, planSettings.priorSessionsPerWeek[exercise.name] ?? 0));
   weekdayList.replaceChildren(
     ...WEEKDAY_NAMES.map((name, day) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = name;
+      button.innerHTML = CHECK_ICON;
+      button.append(name);
       button.setAttribute("aria-pressed", String(planSettings.weekdays.includes(day)));
       button.addEventListener("click", () => {
         const weekdays = planSettings.weekdays.includes(day) ? planSettings.weekdays.filter((d) => d !== day) : [...planSettings.weekdays, day].sort();
@@ -511,7 +572,7 @@ function renderPlan(): void {
   if (planPanel.hidden) return;
   if (sidePlans.length === 0) {
     const empty = document.createElement("p");
-    empty.className = "meta";
+    empty.className = "notice info";
     empty.textContent = plansExercise(exercise)
       ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
       : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
@@ -522,28 +583,61 @@ function renderPlan(): void {
     ...sidePlans.map((entry) => {
       const { side, model, plan: p } = entry;
       const card = document.createElement("article");
-      card.className = "plan-card";
+      card.className = "card plan-card";
       card.dataset.side = side;
       const heading = document.createElement("h2");
+      heading.className = "arm-name";
       heading.textContent = `${capitalized(side)} arm`;
+      const date = nextSessionDate(entry);
+      // The next session as a title, a big sets count and its cutoff; the same facts the sentence used to give.
+      const upcoming: { title: string; prescription: Prescription | null; line?: string } =
+        planSettings.weekdays.length === 0
+          ? { title: "Pick at least one day you can train.", prescription: null }
+          : !p.next || !date
+            ? { title: "Rest", prescription: null, line: "Fatigue is predicted to stay over your limit for the next two weeks." }
+            : { title: upperFirst(describeDate(date)), prescription: p.next.prescription };
+      const upcomingSentence = upcoming.prescription ? `${upcoming.title}: ${describePrescription(upcoming.prescription)}` : upcoming.line ? `${upcoming.title}: ${upcoming.line[0].toLowerCase()}${upcoming.line.slice(1)}` : upcoming.title;
+      const { today, setsToday } = entry;
+      const lines: string[] = [];
+      let doneLine: string | null = null;
+      let shown = upcoming;
+      if (today && setsToday < today.sets) {
+        shown = { title: "Today", prescription: { sets: today.sets, cutoff: today.cutoff } };
+        lines.push(`Set ${setsToday + 1} of ${today.sets} is next.`);
+        if (date && !sameDay(date, new Date())) lines.push(`Then ${upcomingSentence[0].toLowerCase()}${upcomingSentence.slice(1)}`);
+      } else if (today) {
+        doneLine = `Today's ${today.sets} sets are done. Next:`;
+      }
       const next = document.createElement("div");
       next.className = "next";
-      const date = nextSessionDate(entry);
-      const upcoming =
-        planSettings.weekdays.length === 0
-          ? "Pick at least one day you can train."
-          : !p.next || !date
-            ? "Rest: fatigue is predicted to stay over your limit for the next two weeks."
-            : `${upperFirst(describeDate(date))}: ${describePrescription(p.next.prescription)}`;
-      const { today, setsToday } = entry;
-      next.textContent = !today
-        ? upcoming
-        : setsToday < today.sets
-          ? `Today: set ${setsToday + 1} of ${today.sets}, ending each at ${percentText(today.cutoff)} velocity loss.${date && !sameDay(date, new Date()) ? ` Then ${upcoming[0].toLowerCase()}${upcoming.slice(1)}` : ""}`
-          : `Today's ${today.sets} sets are done. Next: ${upcoming}`;
+      const title = document.createElement("p");
+      title.className = "next-title";
+      title.textContent = shown.title;
+      next.append(title);
+      if (shown.prescription) {
+        const dose = document.createElement("p");
+        dose.className = "dose";
+        const n = document.createElement("span");
+        n.className = "dose-n";
+        n.textContent = String(shown.prescription.sets);
+        dose.append(n, shown.prescription.sets === 1 ? "set" : "sets");
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        chips.append(Object.assign(document.createElement("span"), { className: "chip", textContent: `stop at ${percentText(shown.prescription.cutoff)} loss` }));
+        const doseRow = document.createElement("div");
+        doseRow.className = "dose-row";
+        doseRow.append(dose, chips);
+        next.append(doseRow);
+      } else if (shown.line) {
+        lines.unshift(shown.line);
+      }
+      const line = (text: string) => Object.assign(document.createElement("p"), { className: "line", textContent: text });
+      next.append(...lines.map(line));
+      // "Done for today" leads, above the next session it points to.
+      if (doneLine) next.prepend(line(doneLine));
       // How the latest planned session went against its plan (audit A-18).
       const adherence = document.createElement("div");
-      adherence.className = "adherence";
+      adherence.className = "line adherence";
       adherence.hidden = !entry.adherence;
       if (entry.adherence) {
         const day = entry.adherence.record.day === dayKey(Date.now()) ? "Today so far" : `Last planned session (${new Date(`${entry.adherence.record.day}T00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" })})`;
@@ -555,19 +649,32 @@ function renderPlan(): void {
         ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
         : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
       // The running NIS check: recent readings keep landing further from the forecast than its noise allows.
-      const misfit = document.createElement("div");
-      misfit.className = "misfit";
+      const misfit = document.createElement("p");
+      misfit.className = "notice warn misfit";
       misfit.hidden = !model.fit.notFitting;
-      misfit.textContent = `Model not fitting: your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`;
+      const lead = document.createElement("strong");
+      lead.textContent = "Model not fitting.";
+      misfit.append(
+        lead,
+        ` Your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`,
+      );
       const legend = document.createElement("div");
       legend.className = "legend";
-      legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
+      legend.innerHTML = `<span style="--swatch: var(--fatigue)">fatigue</span><span style="--swatch: var(--adaptation)">adaptation</span><span style="--swatch: var(--fg)">session</span>`;
       const forecast = document.createElement("div");
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
       curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
-      card.append(heading, next, adherence, meta, misfit, legend, forecast, curve);
+      // The next session is what matters; how the plan was chosen is for the curious.
+      const details = document.createElement("details");
+      details.className = "plan-details";
+      details.open = openPlanDetails.has(side);
+      details.addEventListener("toggle", () => (details.open ? openPlanDetails.add(side) : openPlanDetails.delete(side)));
+      const summary = document.createElement("summary");
+      summary.textContent = "Details";
+      details.append(summary, meta, legend, forecast, curve);
+      card.append(heading, next, adherence, misfit, details);
       return card;
     }),
   );
@@ -640,39 +747,44 @@ function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
   }
 }
 
+/** A camera tool's label, beside its icon. */
+const toolLabel = (button: HTMLButtonElement) => button.querySelector<HTMLElement>(".tool-label")!;
+
 function renderHud(): void {
+  let anyStop = false;
   for (const side of SIDES) {
     const snap = snapshots?.[side];
     const els = hud[side];
     const distance = lastDistance[side][scorer];
     els.reps.textContent = String(snap?.count ?? 0);
     // A hidden side keeps its last value instead of dropping to zero.
-    els.bar.style.width = `${snap?.percent ?? 0}%`;
+    const percent = Math.max(0, Math.min(100, snap?.percent ?? 0));
+    els.bar.style.strokeDasharray = `${percent} 100`;
+    els.bar.classList.toggle("empty", percent <= 0);
     els.bar.classList.toggle("peaked", snap?.phase === "peaked");
     els.match.textContent = distance === null ? "–" : `${percentFor(scorer, distance)}%`;
     els.match.dataset.distance = distance === null ? "" : distance.toFixed(3);
     const progress = snap?.calibrationProgress;
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : lastView[side]?.sideOn === false ? "turn side-on" : "–";
-    els.loss.textContent = update ? percentText(update.velocityLoss) : "–";
+    const turn = !velocity && lastView[side]?.sideOn === false;
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : turn ? "turn side\u2011on" : "–";
+    // Guidance, not a reading: shown as a pill in the speed slot.
+    els.velocity.classList.toggle("guidance", turn);
+    els.loss.textContent = update ? `−${percentText(update.velocityLoss)}` : "";
     const stop = update?.stop ?? false;
+    anyStop ||= stop;
     els.panel.classList.toggle("stop", stop);
-    els.note.textContent = !snap
-      ? ""
-      : !snap.visible
-        ? "not visible"
-        : stop
-          ? `Stop set: ${percentText(update!.velocityLoss)} slower`
-          : progress
-            ? `calibrating ${progress.reps}/${progress.needed}`
-            : "";
+    els.bar.classList.toggle("stop", stop);
+    // The loss is already in the speed line, so the stop note is the one word.
+    els.note.textContent = !snap ? "" : !snap.visible ? "not visible" : stop ? "STOP" : progress ? `calibrating ${progress.reps}/${progress.needed}` : "";
     els.all.forEach((el) => el.classList.toggle("hidden-side", !snap?.visible));
   }
+  stage.classList.toggle("stop", anyStop);
   endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set);
-  calibrateButton.textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
+  toolLabel(calibrateButton).textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
   calibrateButton.classList.toggle("active", session?.kind === "calibrate");
-  recordButton.textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
+  toolLabel(recordButton).textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
   recordButton.classList.toggle("active", session?.kind === "golden");
   if (detector) {
     calibrateButton.disabled = session?.kind === "golden";
@@ -696,9 +808,8 @@ function statusText(tracking: boolean, now: number): string {
   }
   if (session?.kind === "golden") return `Recording golden rep — do ${GOLDEN_REPS} good full reps (${session.reps.length}/${GOLDEN_REPS})`;
   if (session?.kind === "calibrate") return `Calibrating — do ${DEFAULT_CALIBRATION_CONFIG.repsNeeded} slow full reps, arms straight to fully curled (${progress()})`;
-  if (notice && now < notice.until) return notice.text;
   if (!tracking) return "No one in view — step into the frame";
-  const base = `Tracking (${detector!.delegate})`;
+  const base = "Tracking";
   if (SIDES.some((side) => snapshots?.[side].calibrationProgress && snapshots[side].visible)) return `${base} — learning your range from your first full reps (${progress()})`;
   return hasGolden() ? base : `${base} — record a golden rep to score your form`;
 }
@@ -778,17 +889,34 @@ function renderHistory(): void {
   if (historyPanel.hidden) return;
   const days = trainingDays(loadHistory(exercise.name)).slice(-HISTORY_DAYS).reverse();
   historyList.replaceChildren();
+  // One glance before the log: sets on the training days of the last 7 days, counting what is listed below.
+  const weekAgo = dayKey(addDays(new Date(), -6).getTime());
+  const recentSets = days.filter(({ day }) => day >= weekAgo).reduce((sum, { sets }) => sum + sets.length, 0);
+  historySummary.hidden = days.length === 0;
+  const stat = Object.assign(document.createElement("span"), { className: "stat-n", textContent: String(recentSets) });
+  historySummary.replaceChildren(stat, `${recentSets === 1 ? "set" : "sets"} in the last 7 days`);
+  if (days.length > 0) {
+    const head = document.createElement("li");
+    head.className = "history-head";
+    const row = document.createElement("div");
+    row.className = "set";
+    row.append(...["Side", "Load × reps", "Best", "Loss", "RIR"].map((text) => Object.assign(document.createElement("span"), { textContent: text })));
+    head.append(row);
+    historyList.append(head);
+  }
   if (days.length === 0) {
     const empty = document.createElement("li");
+    empty.className = "notice info";
     empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet.`;
     historyList.append(empty);
     return;
   }
   for (const { day, sets } of days) {
     const item = document.createElement("li");
+    item.className = "card";
     const heading = document.createElement("div");
     heading.className = "day";
-    heading.textContent = day;
+    heading.textContent = new Date(`${day}T00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
     item.append(heading);
     for (const set of sets) {
       const line = document.createElement("div");
@@ -797,8 +925,13 @@ function renderHistory(): void {
       side.dataset.side = set.side;
       side.textContent = capitalized(set.side);
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      const reserve = set.rir === undefined ? "" : ` · ${set.rir}${set.rir === RIR_MAX ? "+" : ""} in reserve`;
-      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}${reserve}`);
+      const cells = [
+        `${formatWeight(set.load)} × ${set.reps.length}`,
+        `${Math.round(best)}°/s`,
+        `−${percentText(set.velocityLoss)}`,
+        set.rir === undefined ? "" : `RIR ${set.rir}${set.rir === RIR_MAX ? "+" : ""}`,
+      ].map((text) => Object.assign(document.createElement("span"), { textContent: text }));
+      line.append(side, ...cells);
       item.append(line);
     }
     historyList.append(item);
@@ -821,8 +954,7 @@ function reportError(error: unknown): void {
   if (message !== lastReportedError) console.error(error);
   lastReportedError = message;
   const text = `Something went wrong: ${message}. Tracking continues; reload the page if it misbehaves.`;
-  setStatus(text, true);
-  showNotice(text, 8000);
+  showNotice(text, 8000, "danger");
 }
 
 window.addEventListener("error", (event) => reportError(event.error ?? event.message));
@@ -908,13 +1040,30 @@ endSetButton.addEventListener("click", () => {
   endSets();
   renderHud();
 });
-planToggle.addEventListener("click", () => {
-  planPanel.hidden = !planPanel.hidden;
-  planToggle.setAttribute("aria-expanded", String(!planPanel.hidden));
+/**
+ * Train, Plan and History are three tabs. Plan and History open as views over Train, which is
+ * never hidden: its video drives the frame loop, which may stop for a video that isn't rendered.
+ */
+function showTab(open: HTMLElement | null): void {
+  for (const [tab, view] of [
+    [trainTab, null],
+    [planToggle, planPanel],
+    [historyToggle, historyPanel],
+  ] as const) {
+    if (view) view.hidden = view !== open;
+    if (view === open) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+  trainView.inert = open !== null;
+  if (open) open.scrollTop = 0;
   renderPlan();
-});
+  renderHistory();
+}
+trainTab.addEventListener("click", () => showTab(null));
+planToggle.addEventListener("click", () => showTab(planPanel));
 thresholdInput.addEventListener("input", () => {
   thresholdValue.textContent = `${thresholdInput.value}%`;
+  fillRange(thresholdInput);
 });
 thresholdInput.addEventListener("change", () => {
   planSettings = { ...planSettings, threshold: Number(thresholdInput.value) / 100 };
@@ -926,11 +1075,7 @@ priorSessionsInput.addEventListener("change", () => {
   savePlanSettings(planSettings);
   updatePlans();
 });
-historyToggle.addEventListener("click", () => {
-  historyPanel.hidden = !historyPanel.hidden;
-  historyToggle.setAttribute("aria-expanded", String(!historyPanel.hidden));
-  renderHistory();
-});
+historyToggle.addEventListener("click", () => showTab(historyPanel));
 exportHistoryButton.addEventListener("click", () => {
   downloadJson({ ...exportHistory(Object.keys(EXERCISES)), plannedSessions: exportPlannedSessions(Object.keys(EXERCISES)) }, `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
 });
