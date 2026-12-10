@@ -166,6 +166,24 @@ h1 {
   color: #f28b82;
 }
 
+/* Where to put the phone: velocity is only measured from the side. */
+.setup-guide {
+  max-width: 34rem;
+  margin: 0 auto;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.setup-guide summary {
+  cursor: pointer;
+  text-align: center;
+}
+
+.setup-guide ol {
+  margin: 6px 0 0;
+  padding-left: 1.4em;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -341,6 +359,15 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+.plan-card .adherence {
+  font-size: 0.85rem;
+}
+
+.plan-card .misfit {
+  color: #f28b82;
+  font-size: 0.85rem;
+}
+
 .legend {
   display: flex;
   gap: 14px;
@@ -450,4 +477,23 @@ button:disabled {
 .history-list .set [data-side] {
   color: var(--side);
   font-weight: 600;
+}
+
+.rir-prompts {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.rir-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.rir-prompt button:not(.quiet) {
+  min-width: 44px;
 }

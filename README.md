@@ -36,9 +36,10 @@ To support advanced spatiotemporal analytics, I refactored the original monolith
    ```bash
    python3 -m venv venv
    source venv/bin/activate
-   pip install -r requirements.txt
+   pip install -r requirements.lock
+   pip install --no-deps -e .
    ```
-   This installs the pinned dependencies and the app itself in editable mode (`requirements.txt` includes `-e .`).
+   `requirements.lock` pins every dependency to the exact version last tested; the second line installs the app itself in editable mode. (`pip install -r requirements.txt` installs the newest versions within the allowed ranges instead.)
 
    On Linux, mediapipe also needs the system EGL/GLES libraries. On Ubuntu/Debian: `sudo apt-get install libegl1 libgles2`. (macOS needs nothing extra.)
 3. Run it from the repo root, either via the console script or as a module:
@@ -47,7 +48,7 @@ To support advanced spatiotemporal analytics, I refactored the original monolith
    # or
    python -m src.trainer_app
    ```
-   The first run needs an internet connection: it downloads MediaPipe's pose model (~9 MB) to `~/.cache/form-trainer/` (or `$XDG_CACHE_HOME/form-trainer/`). Later runs reuse the cached copy and work offline.
+   The default (full) pose model is vendored in `web/public/models/`, so no download is needed. The lite and heavy models are downloaded on first use to `~/.cache/form-trainer/` (or `$XDG_CACHE_HOME/form-trainer/`). Every model is pinned to one file by its SHA-256 (`POSE_MODELS` in `src/core/PoseEstimationModule.py`, the same table as `web/src/poseModels.json`), and a file that doesn't match is refused.
 4. Controls:
    - `g` — start/stop recording a "golden" rep (the reference form to score against).
    - `q` — quit.
@@ -126,10 +127,10 @@ Rep speed and sets:
 Training plan (**Plan**, code in `web/src/model/`):
 
 - **What it models.** Every session leaves two traces: adaptation, which builds and fades slowly (about 6 weeks), and fatigue, which builds and fades fast (about a week). This is the Banister fitness-fatigue model. Readiness on a given day is `baseline + kA·adaptation − kD·fatigue`. It is measured as the speed of the day's first working set; lighter warm-up sets before it don't count. That speed is corrected to your usual weight with your own load-velocity slope. The slope is fitted on fresh sets from the last 8 weeks, and on the spread of weights within a day where there is one, so getting stronger over the months doesn't distort it.
-- **Stimulus and fatigue doses.** Each set adds a stimulus dose to adaptation and a fatigue dose to fatigue (`setDoses` in `web/src/sets.ts`). Heavier weights count for more in both. Slower reps add stimulus up to 20% velocity loss, but fatigue keeps rising until 40%. So stopping at 10% costs about 0.88 units of fatigue per unit of stimulus, and stopping at 40% about 1.16. The shape follows the velocity-loss studies: stopping squat sets at 20% gave the same strength gains as 40% with 40% fewer reps ([Pareja-Blanco et al. 2017](https://doi.org/10.1111/sms.12678)). The exact weights are assumptions. Because of this split, the cutoff the planner picks depends on your limit: a tight limit favours more, shorter sets, and a loose one fewer, longer sets.
+- **Stimulus and fatigue doses.** Each set adds a stimulus dose to adaptation and a fatigue dose to fatigue (`setDoses` in `web/src/sets.ts`). The stimulus is for strength, the outcome readiness measures, not for muscle growth. Heavier weights count for more in both. Each rep adds the same stimulus up to 20% velocity loss, and less and less past it, so a set's stimulus levels off; each rep's fatigue grows with the square of its velocity loss. So a set stopped at 40% gets about the stimulus of one stopped at 20% for about twice the fatigue: stopping at 10% costs about 0.74 units of fatigue per unit of stimulus, at 20% about 0.83, and at 40% about 1.7. The shape follows the velocity-loss studies: stopping squat sets at 20% gave the same strength gains as 40% with 40% fewer reps ([Pareja-Blanco et al. 2017](https://doi.org/10.1111/sms.12678)), and strength gains did not differ across 0–40% ([Pareja-Blanco et al. 2020](https://doi.org/10.1249/MSS.0000000000002295)). The exact weights are assumptions. Because of this, a cutoff past 20% buys fatigue rather than stimulus: more sets, not longer ones, are what add stimulus.
 - **Training before the app.** Under **Plan**, say how often you trained the exercise before you started logging. The model then starts with the adaptation and fatigue that training would have left, held loosely, instead of assuming you start untrained.
 - **The extended Kalman filter** (`fitnessFatigue.ts`, `ekf.ts`). One filter per arm estimates adaptation, fatigue and your personal gains together, with uncertainty, and updates after every session. The readiness formula multiplies unknowns together, which is why it is an *extended* Kalman filter. An outlier reading is down-weighted rather than trusted in full. The model is rebuilt from the History log each time (`trainingModel.ts`), so nothing extra is stored.
-- **Model predictive control** (`planner.ts`). Each time the plan is built, it simulates over a hundred two-week schedules: sessions per week on your available days, 2–6 sets, and a velocity-loss cutoff of 10–40%. Each schedule can also wait up to a week before its first session, so leftover fatigue can clear. It rejects any schedule whose fatigue, as a 95% upper bound, would cross your fatigue limit, and picks the one with the most predicted adaptation. That bound is checked one day at a time. The plan card also shows the chance that the plan goes over your limit on *any* day of the two weeks, which is higher, worked out by simulating 400 versions of you drawn from the model's uncertainty. Only the next session is used: after it is logged the model updates and the plan is redone. The Plan panel shows that session, a two-week forecast with uncertainty bands, and how the best predicted adaptation changes with the limit. Your next set's Stop set cue uses the planned cutoff.
+- **Model predictive control** (`planner.ts`). Each time the plan is built, it simulates over a hundred two-week schedules: sessions per week on your available days, never two days in a row, 2–6 sets, and a velocity-loss cutoff of 10–40%. Each schedule can also wait up to a week before its first session, so leftover fatigue can clear. It rejects any schedule whose fatigue, as a 95% upper bound, would cross your fatigue limit, and picks the one that builds up the most adaptation trace, the stimulus the model carries forward, without multiplying by the adaptation gain: that gain is poorly known, and while its estimate is at or below zero it would make resting look best, so the planner would rest for good and learn nothing. If no schedule that trains is within the limits although fatigue is under your limit, it plans the lightest session instead, so the model keeps learning. That bound is checked one day at a time. The plan card also shows the chance that the plan goes over your limit on *any* day of the two weeks, which is higher, worked out by simulating 400 versions of you drawn from the model's uncertainty. Only the next session is used: after it is logged the model updates and the plan is redone. The Plan panel shows that session, a two-week forecast with uncertainty bands, and how much training stimulus the best plan builds up at each limit. Every set of a session planned for today stops at its planned cutoff, and the plan card counts them ("set 2 of 6"); after the first set the plan for the days to come is redone, but today's session stays as planned.
 - **Safeguards.** The first 6 sessions per arm follow a steady routine (3 sets, 25% cutoff) while the model learns. Weekly volume rises by at most 20% a week. Fatigue left over from earlier training means resting until it clears.
 - **What it can't do.** The camera cannot measure muscle growth: "adaptation" is predicted performance, your speed at your usual weight. It may reflect strength or skill as much as muscle. The plan is a suggestion.
 - **What the simulations show** (`planner.test.ts`). There are two kinds of simulated user (`simulate.ts`). The first follows the model exactly. The second deliberately does not, in the ways real people are likely to differ: fatigue with a fast part (1–2 days) and a slow one, a fatigue response that grows when training piles up, an adaptation time constant other than 42 days, day-to-day swings from sleep and stress, and measurement noise with occasional outliers.
@@ -168,11 +169,12 @@ Open the `Network:` URL it prints (e.g. `https://192.168.x.x:5173/`) on a phone 
 Install dev dependencies and run the test suite from the repo root:
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements.lock
+pip install --no-deps -e .
 pytest
 ```
 
-The pose-estimation smoke test loads the real model, so the first test run also needs internet to download it (see [How to Run](#how-to-run)).
+The pose-estimation smoke test loads the real (vendored) full model.
 
 The web app has its own unit tests, including replays of real landmark recordings in `web/src/fixtures/`:
 

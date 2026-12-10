@@ -50,7 +50,7 @@ export function forecastChart(plan: Plan): string {
   </svg>`;
 }
 
-/** Best predicted adaptation at each fatigue limit, with the chosen limit marked. */
+/** Training stimulus the best safe plan builds up (its objective) at each fatigue limit, with the chosen limit marked. */
 export function frontierChart(points: readonly FrontierPoint[], threshold: number): string {
   const H = 110;
   const usable = points.filter((p): p is FrontierPoint & { objective: number } => p.objective !== null);
@@ -61,7 +61,7 @@ export function frontierChart(points: readonly FrontierPoint[], threshold: numbe
   const x = (t: number) => scaleX(t, min, maxT);
   const y = (v: number) => scaleY(Math.max(0, v), max, H);
   const nearest = usable.reduce((best, p) => (Math.abs(p.threshold - threshold) < Math.abs(best.threshold - threshold) ? p : best));
-  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Predicted adaptation at each fatigue limit">
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Training stimulus the best plan builds up at each fatigue limit">
     <line x1="${PAD.left}" x2="${W - PAD.right}" y1="${H - PAD.bottom}" y2="${H - PAD.bottom}" class="axis" />
     <text x="${PAD.left - 4}" y="${PAD.top + 8}" class="label end">${max}</text>
     <path d="${path(usable.map((p) => [x(p.threshold), y(p.objective)]))}" class="line adaptation" />

@@ -1,10 +1,17 @@
 import { FilesetResolver, PoseLandmarker, type Landmark, type NormalizedLandmark } from "@mediapipe/tasks-vision";
+import { poseModelUrl, poseSource, verifyPoseModel, type ModelVariant } from "./poseModels";
 
-export type ModelVariant = "lite" | "full" | "heavy";
+export type { ModelVariant } from "./poseModels";
 
-const modelUrl = (variant: ModelVariant) =>
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/" +
-  `pose_landmarker_${variant}/float16/latest/pose_landmarker_${variant}.task`;
+/** The pinned model file for `variant`, refused unless its hash matches. */
+async function loadModel(variant: ModelVariant): Promise<Uint8Array> {
+  const url = poseModelUrl(variant, import.meta.env.BASE_URL);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`could not fetch pose model from ${url}: HTTP ${response.status}`);
+  const bytes = await response.arrayBuffer();
+  await verifyPoseModel(variant, bytes);
+  return new Uint8Array(bytes);
+}
 
 export interface Pose {
   /** Position in the image, normalized to 0-1 per axis, with a visibility score. */
@@ -19,21 +26,24 @@ export class PoseDetector {
   private constructor(
     private readonly landmarker: PoseLandmarker,
     readonly delegate: "GPU" | "CPU",
+    /** The model, as recorded in PoseTrack `source`, hash included. */
+    readonly source: string,
   ) {}
 
   static async create(variant: ModelVariant = "full"): Promise<PoseDetector> {
-    const fileset = await FilesetResolver.forVisionTasks(`${import.meta.env.BASE_URL}mediapipe-wasm`);
+    const [fileset, model] = await Promise.all([FilesetResolver.forVisionTasks(`${import.meta.env.BASE_URL}mediapipe-wasm`), loadModel(variant)]);
+    const source = poseSource(variant);
     const create = (delegate: "GPU" | "CPU") =>
       PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: modelUrl(variant), delegate },
+        baseOptions: { modelAssetBuffer: model, delegate },
         runningMode: "VIDEO",
         numPoses: 1,
       });
     try {
-      return new PoseDetector(await create("GPU"), "GPU");
+      return new PoseDetector(await create("GPU"), "GPU", source);
     } catch {
       // Some phones and browsers can't run WebGL inference; the CPU path is slower but works.
-      return new PoseDetector(await create("CPU"), "CPU");
+      return new PoseDetector(await create("CPU"), "CPU", source);
     }
   }
 

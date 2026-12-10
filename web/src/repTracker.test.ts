@@ -103,3 +103,42 @@ it("uses the thresholds it is given", () => {
   run([0, 50, 96, 50, 3], { tracker: strict, startMs: 1000 });
   expect(strict.count).toBe(1);
 });
+
+it("keeps the rest just before each counted rep as its lead-in", () => {
+  // 100 ms frames; the default lead-in is the last 400 ms of rest before leaving it.
+  const { tracker, reps } = run([0, 0, 0, 0, 0, 0, 0, 0, 50, 100, 100, 50, 0, 0, 50, 100, 100, 50, 0, 0]);
+  expect(reps).toEqual([
+    [8, 9, 10, 11, 12, 13],
+    [14, 15, 16, 17, 18, 19],
+  ]);
+  // The second rep's lead-in is only the rest after the first, from the frame that ended it.
+  expect(tracker.lastLeadIn).toEqual([13]);
+
+  const first = run([0, 0, 0, 0, 0, 0, 0, 0, 50, 100, 100, 50, 0, 0]).tracker;
+  expect(first.lastLeadIn).toEqual([3, 4, 5, 6, 7]);
+});
+
+it("keeps no lead-in from before an abandoned rep", () => {
+  const tracker = new RepTracker<number>();
+  run([0, 0, 0, 0, 0], { tracker });
+  tracker.abandonRep();
+  run([0, 0, 50, 100, 100, 50, 0, 0], { tracker, startMs: 1000 });
+  // Frame indexes restart in the second run: only its own rest frame, after the abandon.
+  expect(tracker.lastLeadIn).toEqual([1]);
+});
+
+it("counts a rep that gets past half way and falls back short of the top as failed", () => {
+  // 100 ms frames: a grinding rep that stalls at 70% and comes back down.
+  const { tracker, reps } = run([0, 0, 30, 50, 65, 70, 70, 60, 40, 10, 0]);
+  expect(reps).toEqual([]);
+  expect(tracker.count).toBe(0);
+  expect(tracker.failed).toBe(1);
+});
+
+it("does not count a small or brief movement as a failed rep", () => {
+  expect(run([0, 0, 30, 45, 40, 30, 10, 0]).tracker.failed).toBe(0);
+  // Past half way, but up and down in 300 ms: a glitch, not a rep.
+  expect(run([0, 0, 60, 70, 10, 0]).tracker.failed).toBe(0);
+  // A completed rep is not a failed one.
+  expect(run([0, 0, 50, 100, 100, 50, 0, 0]).tracker.failed).toBe(0);
+});

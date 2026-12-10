@@ -5,17 +5,45 @@ import { angleFrames, angleMatchPercent, angleRepDistance, collectingGoldenReps,
 import { DEFAULT_CALIBRATION_CONFIG } from "./calibration";
 import { DEFAULT_EXERCISE, EXERCISES, SIDES, type AngleRange, type Side } from "./exercises";
 import { matchPercent, mostTypicalRep, repDistance, torsoSwing } from "./formScoring";
-import { PoseDetector, type Pose } from "./pose";
+import { PoseDetector, type ModelVariant, type Pose } from "./pose";
+import { poseSource } from "./poseModels";
 import { mediapipeHeader } from "./poseTrack";
 import { RECORDED_LANDMARKS, recordFrame, round, type LandmarkRecording, type RecordedFrame } from "./recording";
-import { KG_PER_LB, addSets, exportHistory, importHistory, loadHistory, loadLoadPreference, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
-import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, frontier, plan, prescriptionDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
-import { buildSideModel, loadPlanSettings, savePlanSettings, type PlanSettings, type SideModel } from "./model/trainingModel";
+import { KG_PER_LB, addSets, dayKey, exportHistory, importHistory, loadHistory, loadLoadPreference, recordRir, saveLoadPreference, trainingDays, type LoadPreference } from "./history";
+import { DEFAULT_PLANNER_CONFIG, LEARNING_PRESCRIPTION, planAndFrontier, plannedDose, type FrontierPoint, type Plan, type PlannerConfig } from "./model/planner";
+import { doseHooks } from "./model/repsFit";
+import {
+  buildSideModel,
+  loadPlanSettings,
+  loadTodaySession,
+  plansExercise,
+  savePlanSettings,
+  saveTodaySession,
+  sessionCutoff,
+  todaysSession,
+  type PlanSettings,
+  type SideModel,
+  type TodaySession,
+} from "./model/trainingModel";
+import { errorMessage, runFrame } from "./frameLoop";
 import { describePrescription, forecastChart, frontierChart } from "./planView";
-import { DEFAULT_SET_CONFIG, SetTracker, type RepUpdate, type SetRecord } from "./sets";
+import {
+  addPlannedSessions,
+  describeAdherence,
+  exportPlannedSessions,
+  importPlannedSessions,
+  latestAdherence,
+  loadPlannedSessions,
+  plannedSession,
+  type Adherence,
+  type PlannedSession,
+} from "./plannedSessions";
+import { DEFAULT_SET_CONFIG, RIR_CHOICES, RIR_MAX, SetTracker, type RepUpdate, type SetRecord } from "./sets";
 import { loadAngleGolden, loadGolden, saveAngleGolden, saveGolden, type AngleGoldenRep, type GoldenRep } from "./storage";
-import { MotionTracker, type SideSnapshot } from "./tracking";
+import { MotionTracker, trackingConfigFor, type SideSnapshot } from "./tracking";
+import { FrameClock } from "./frameClock";
 import { repVelocity, type RepVelocity } from "./velocity";
+import { SIDE_ON_MAX_YAW, type RepView } from "./view";
 
 /** Time to step back from the phone before recording or calibrating starts. */
 const COUNTDOWN_MS = 5000;
@@ -28,8 +56,10 @@ const SIDE_COLOR: Record<Side, string> = { left: "#6cb6ff", right: "#ffd166" };
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
 const HISTORY_DAYS = 14;
-/** The pose model PoseDetector loads by default, as recorded in PoseTrack headers. */
-const POSE_SOURCE = "mediapipe-pose-full";
+/** The pose model the page loads; tracking uses its visibility thresholds. */
+const POSE_MODEL: ModelVariant = "full";
+/** That model, as recorded in PoseTrack headers: variant and the start of its pinned hash. */
+const POSE_SOURCE = poseSource(POSE_MODEL);
 
 /**
  * Which scorer the page shows and records golden reps for: joint angles by default, or the older
@@ -57,6 +87,7 @@ const resetCalibrationButton = $<HTMLButtonElement>("#reset-calibration");
 const weightInput = $<HTMLInputElement>("#weight");
 const weightUnitSelect = $<HTMLSelectElement>("#weight-unit");
 const endSetButton = $<HTMLButtonElement>("#end-set");
+const rirPrompts = $<HTMLDivElement>("#rir-prompts");
 const historyToggle = $<HTMLButtonElement>("#history-toggle");
 const historyPanel = $<HTMLElement>("#history");
 const historyList = $<HTMLOListElement>("#history-list");
@@ -97,7 +128,7 @@ type Session =
 const CALIBRATION_WAIT_MS = 20000;
 
 let exercise = EXERCISES[DEFAULT_EXERCISE];
-let tracker = new MotionTracker(exercise);
+let tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
 let snapshots: Record<Side, SideSnapshot> | null = null;
 const noDistances = (): Record<Side, Record<Scorer, number | null>> => ({ left: { angle: null, position: null }, right: { angle: null, position: null } });
 /** Distance of each side's last completed rep from each scorer's golden rep, once there is one. */
@@ -117,6 +148,7 @@ let notice: { text: string; until: number } | null = null;
 let landmarkRecording: { startedAt: number; frames: RecordedFrame[] } | null = null;
 let frameIntervalMs = 0;
 let lastFrameAt = 0;
+const frameClock = new FrameClock();
 
 /** Each side's sets, timed on the wall clock so logged sets carry real dates. */
 const newSetTrackers = (): Record<Side, SetTracker> => ({ left: new SetTracker("left"), right: new SetTracker("right") });
@@ -124,6 +156,8 @@ let setTrackers = newSetTrackers();
 /** Each side's last rep's velocity, and where its set stands. Cleared when the set ends. */
 let lastVelocity: Record<Side, RepVelocity | null> = { left: null, right: null };
 let lastRepUpdate: Record<Side, RepUpdate | null> = { left: null, right: null };
+/** Each side's last rep's camera view; a rep filmed too far from side-on gets no velocity. */
+let lastView: Record<Side, RepView | null> = { left: null, right: null };
 /** The weight entered for the current exercise, in kg, and the unit it is shown in. */
 let loadPreference: LoadPreference = loadLoadPreference(exercise.name);
 
@@ -136,6 +170,16 @@ interface SidePlan {
   model: SideModel;
   plan: Plan;
   frontier: FrontierPoint[];
+  /** What the side was planned with: its doses fitted from its own sets once there are enough (repsFit.ts). */
+  config: PlannerConfig;
+  /** Today's session as planned before its first set, kept all day; null if today is off-plan. */
+  today: TodaySession | null;
+  /** This side's sets logged today. */
+  setsToday: number;
+  /** Record of today's planned session, stored when its first set is logged; null once it has started or if none is planned. */
+  planned: PlannedSession | null;
+  /** The latest recorded planned session with logged sets, against what was done. */
+  adherence: Adherence | null;
 }
 /** Each side's current plan, for sides with logged sets. */
 let sidePlans: SidePlan[] = [];
@@ -188,7 +232,7 @@ async function startCamera(): Promise<void> {
 
   try {
     setStatus("Loading pose model…");
-    detectorPromise ??= PoseDetector.create();
+    detectorPromise ??= PoseDetector.create(POSE_MODEL);
     detector = await detectorPromise;
   } catch (err) {
     detectorPromise = null;
@@ -312,11 +356,68 @@ function logSet(set: SetRecord | null): void {
   if (!set) return;
   lastRepUpdate[set.side] = null;
   lastVelocity[set.side] = null;
+  lastView[set.side] = null;
   if (set.reps.length < MIN_SET_REPS) return;
+  // The first set of a planned session starts it: store what was planned, once per side and day.
+  const planned = sidePlans.find((p) => p.side === set.side)?.planned;
+  if (planned?.day === dayKey(set.startedAt)) addPlannedSessions(exercise.name, [{ ...planned, recordedAt: set.startedAt }]);
   const added = addSets(exercise.name, [set]);
-  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  showNotice(`${capitalized(set.side)} set logged: ${set.reps.length} reps${set.failed ? " and a failed rep" : ""}, velocity loss ${percentText(set.velocityLoss)}${added === null ? " (this visit only: the browser blocked storage)" : ""}`);
+  if (added !== null) askRir(set);
   renderHistory();
-  updatePlans();
+  schedulePlans();
+}
+
+/**
+ * After a logged set, one tap for the reps the user had left in reserve (audit A-16), stored with
+ * the set. Skippable, and replaced by the side's next set if left unanswered.
+ */
+function askRir(set: SetRecord): void {
+  const exerciseName = exercise.name;
+  rirPrompts.querySelector(`[data-rir-side="${set.side}"]`)?.remove();
+  const row = document.createElement("div");
+  row.className = "rir-prompt";
+  row.dataset.rirSide = set.side;
+  const label = document.createElement("span");
+  label.textContent = `${capitalized(set.side)} set: reps left in reserve?`;
+  row.append(label);
+  for (const rir of RIR_CHOICES) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = rir === RIR_MAX ? `${rir}+` : String(rir);
+    button.addEventListener("click", () => {
+      row.remove();
+      if (!recordRir(exerciseName, set.side, set.startedAt, rir)) showNotice("Couldn't save reps in reserve: the browser blocked storage.");
+      renderHistory();
+      schedulePlans();
+    });
+    row.append(button);
+  }
+  const skip = document.createElement("button");
+  skip.type = "button";
+  skip.className = "quiet";
+  skip.textContent = "Skip";
+  skip.addEventListener("click", () => row.remove());
+  row.append(skip);
+  rirPrompts.append(row);
+}
+
+let plansScheduled = false;
+/**
+ * Re-plan once the page is idle rather than now: a set is logged from inside the camera's frame
+ * callback, and rebuilding the models and planning takes tens of milliseconds, which would stall
+ * frames just as the user is moving. Several sets ending together re-plan once. The next set
+ * cannot start before the set gap has passed, so its cutoff is ready in time.
+ */
+function schedulePlans(): void {
+  if (plansScheduled) return;
+  plansScheduled = true;
+  const run = () => {
+    plansScheduled = false;
+    updatePlans();
+  };
+  if ("requestIdleCallback" in window) requestIdleCallback(run, { timeout: 1000 });
+  else setTimeout(run, 0);
 }
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -326,23 +427,36 @@ const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.
 const nextSessionDate = (p: SidePlan) => (p.plan.next ? addDays(p.model.startDate, p.plan.next.dayOffset) : null);
 
 /**
- * Rebuild each side's model from the log and re-plan. A side whose next planned session is today
- * stops its sets at the planned cutoff; otherwise, training off-plan, at the default.
+ * Rebuild each side's model from the log and re-plan. A side with a session planned for today
+ * stops every set of it at the planned cutoff, as the plan stood before the day's first set
+ * (stored, so re-planning after each set only changes the days to come); otherwise, training
+ * off-plan or past the planned sets, at the default.
  */
 function updatePlans(): void {
+  if (!plansExercise(exercise)) {
+    sidePlans = [];
+    for (const side of SIDES) setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
+    renderPlan();
+    return;
+  }
   const sets = loadHistory(exercise.name);
-  const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays };
   const now = new Date();
+  const records = loadPlannedSessions(exercise.name);
   sidePlans = [];
   for (const side of SIDES) {
+    const { repsAtCutoff, lossAtCutoff } = doseHooks(sets, side);
+    const config: PlannerConfig = { ...DEFAULT_PLANNER_CONFIG, fatigueThreshold: planSettings.threshold, trainingWeekdays: planSettings.weekdays, repsAtCutoff, lossAtCutoff };
     const model = buildSideModel(sets, side, now, planSettings.priorSessionsPerWeek[exercise.name] ?? 0);
-    const today = sameDay(model.startDate, now);
     if (model.sessions > 0) {
       const input = { model: model.model, startWeekday: model.startDate.getDay(), recentWeeklyDose: model.recentWeeklyDose, learning: model.learning };
-      const entry = { side, model, plan: plan(input, config), frontier: frontier(input, FRONTIER_THRESHOLDS, config) };
-      sidePlans.push(entry);
-      const date = nextSessionDate(entry);
-      setTrackers[side].cutoff = today && date && sameDay(date, now) ? entry.plan.next!.prescription.cutoff : DEFAULT_SET_CONFIG.defaultCutoff;
+      const { plan: sidePlan, frontier: curve } = planAndFrontier(input, FRONTIER_THRESHOLDS, config);
+      const setsToday = sets.filter((s) => s.side === side && sameDay(new Date(s.startedAt), now)).length;
+      const today = todaysSession(loadTodaySession(exercise.name, side), model, sidePlan, setsToday, now);
+      // Until the first set is in, today's session follows the plan (and any change of settings).
+      if (setsToday === 0) saveTodaySession(exercise.name, side, today);
+      const planned = today && setsToday === 0 ? plannedSession(today, side, model, config.repsAtCutoff, config.lossAtCutoff) : null;
+      sidePlans.push({ side, model, plan: sidePlan, frontier: curve, config, today, setsToday, planned, adherence: latestAdherence(records, sets, side) });
+      setTrackers[side].cutoff = sessionCutoff(today, setsToday, DEFAULT_SET_CONFIG.defaultCutoff);
     } else {
       setTrackers[side].cutoff = DEFAULT_SET_CONFIG.defaultCutoff;
     }
@@ -362,7 +476,7 @@ const describeDate = (date: Date) =>
  */
 function sessionCost(entry: SidePlan): string {
   const { kD } = entry.model.model.parameters();
-  const dose = prescriptionDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION).fatigue;
+  const dose = plannedDose(entry.plan.next?.prescription ?? LEARNING_PRESCRIPTION, entry.config).fatigue;
   const mean = kD.mean * dose;
   const half = 1.96 * kD.sd * dose;
   return mean - half > 0 ? `a session like this slows you by about ${Math.round(mean)} ± ${Math.round(half)}°/s at first` : "how much a session tires you is not clear yet";
@@ -398,7 +512,9 @@ function renderPlan(): void {
   if (sidePlans.length === 0) {
     const empty = document.createElement("p");
     empty.className = "meta";
-    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`;
+    empty.textContent = plansExercise(exercise)
+      ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
+      : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
     planSides.replaceChildren(empty);
     return;
   }
@@ -413,17 +529,36 @@ function renderPlan(): void {
       const next = document.createElement("div");
       next.className = "next";
       const date = nextSessionDate(entry);
-      next.textContent =
+      const upcoming =
         planSettings.weekdays.length === 0
           ? "Pick at least one day you can train."
           : !p.next || !date
             ? "Rest: fatigue is predicted to stay over your limit for the next two weeks."
             : `${upperFirst(describeDate(date))}: ${describePrescription(p.next.prescription)}`;
+      const { today, setsToday } = entry;
+      next.textContent = !today
+        ? upcoming
+        : setsToday < today.sets
+          ? `Today: set ${setsToday + 1} of ${today.sets}, ending each at ${percentText(today.cutoff)} velocity loss.${date && !sameDay(date, new Date()) ? ` Then ${upcoming[0].toLowerCase()}${upcoming.slice(1)}` : ""}`
+          : `Today's ${today.sets} sets are done. Next: ${upcoming}`;
+      // How the latest planned session went against its plan (audit A-18).
+      const adherence = document.createElement("div");
+      adherence.className = "adherence";
+      adherence.hidden = !entry.adherence;
+      if (entry.adherence) {
+        const day = entry.adherence.record.day === dayKey(Date.now()) ? "Today so far" : `Last planned session (${new Date(`${entry.adherence.record.day}T00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" })})`;
+        adherence.textContent = `${day}: ${describeAdherence(entry.adherence)}`;
+      }
       const meta = document.createElement("div");
       meta.className = "meta";
       meta.textContent = p.learning
         ? `Learning how you respond (${model.sessions} of 6 sessions): a steady routine until then.`
         : `${p.best.candidate.label}${p.overThreshold ? " · resting until fatigue is back under your limit" : ""} · from ${model.sessions} sessions · ${sessionCost(entry)} · ${describeRisk(p.risk)}`;
+      // The running NIS check: recent readings keep landing further from the forecast than its noise allows.
+      const misfit = document.createElement("div");
+      misfit.className = "misfit";
+      misfit.hidden = !model.fit.notFitting;
+      misfit.textContent = `Model not fitting: your last ${model.fit.readings} readings were further from its forecasts than their noise explains (NIS ${model.fit.meanNis?.toFixed(1) ?? "–"}, about 1 when it fits), so treat this plan with caution.`;
       const legend = document.createElement("div");
       legend.className = "legend";
       legend.innerHTML = `<span style="--swatch: #f28b82">fatigue</span><span style="--swatch: #4cc38a">adaptation</span><span style="--swatch: #e8eaed">session</span>`;
@@ -431,8 +566,8 @@ function renderPlan(): void {
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
       const curveSvg = frontierChart(entry.frontier, planSettings.threshold);
-      curve.innerHTML = curveSvg ? `<div class="meta">Best predicted adaptation at each fatigue limit</div>${curveSvg}` : "";
-      card.append(heading, next, meta, legend, forecast, curve);
+      curve.innerHTML = curveSvg ? `<div class="meta">Training stimulus the best plan builds up at each fatigue limit</div>${curveSvg}` : "";
+      card.append(heading, next, adherence, meta, misfit, legend, forecast, curve);
       return card;
     }),
   );
@@ -444,9 +579,19 @@ function endSets(): void {
 
 /** Measure a completed rep's velocity and add it to its side's set. */
 function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]>, snap: SideSnapshot): void {
-  const velocity = repVelocity(rep, exercise, side, snap.range);
+  lastView[side] = snap.completedRepView;
+  if (!snap.completedRepView?.sideOn) {
+    // Off side-on the speed reads high by a factor that grows with the angle, so the rep is left out of the set.
+    lastVelocity[side] = null;
+    const yaw = snap.completedRepView?.yawDegrees;
+    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn so your side faces the camera.`);
+    return;
+  }
+  const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
   if (!velocity) return;
-  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg);
+  setTrackers[side].calibrated = snap.calibrated;
+  const context = { yaw: snap.completedRepView.yawDegrees, delegate: detector?.delegate ?? null, modelSource: POSE_SOURCE };
+  const update = setTrackers[side].addRep(velocity, Date.now(), loadPreference.kg, context);
   logSet(update.ended);
   lastVelocity[side] = velocity;
   lastRepUpdate[side] = update;
@@ -456,6 +601,10 @@ function handleSnapshots(snaps: Record<Side, SideSnapshot>, now: number): void {
   for (const side of SIDES) logSet(setTrackers[side].tick(Date.now()));
   for (const side of SIDES) {
     reportCalibration(side, snaps);
+    if (snaps[side].failedRep) {
+      setTrackers[side].calibrated = snaps[side].calibrated;
+      logSet(setTrackers[side].addFailedRep(Date.now()));
+    }
     const rep = snaps[side].completedRep;
     if (!rep) continue;
     trackVelocity(side, rep, snaps[side]);
@@ -505,7 +654,7 @@ function renderHud(): void {
     const progress = snap?.calibrationProgress;
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : "–";
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : lastView[side]?.sideOn === false ? "turn side-on" : "–";
     els.loss.textContent = update ? percentText(update.velocityLoss) : "–";
     const stop = update?.stop ?? false;
     els.panel.classList.toggle("stop", stop);
@@ -576,7 +725,7 @@ function renderDebug(): void {
       `  joint visibility  ${snap.jointVisibility?.map((v) => v.toFixed(2)).join("  ") ?? "–"}`,
       `  angle  3D raw ${n(snap.rawAngle, 1)}   smoothed ${n(snap.angle, 1)}   2D ${n(snap.angle2d, 1)}${snap.implausibleJump ? "   JUMP IGNORED" : ""}`,
       `  range  ${describeRange(snap.range)} ${snap.calibrated ? "(calibrated)" : "(default)"}${snap.calibrationProgress ? ` learning ${snap.calibrationProgress.reps}/${snap.calibrationProgress.needed}` : ""}   bar ${n(snap.percent)}%`,
-      `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}`,
+      `  last rep  angle ${score(side, "angle")}   position ${score(side, "position")}   view ${n(lastView[side]?.yawDegrees ?? null)}° from side-on (max ${SIDE_ON_MAX_YAW}°)`,
     );
     const v = lastVelocity[side];
     if (v) {
@@ -648,7 +797,8 @@ function renderHistory(): void {
       side.dataset.side = set.side;
       side.textContent = capitalized(set.side);
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}`);
+      const reserve = set.rir === undefined ? "" : ` · ${set.rir}${set.rir === RIR_MAX ? "+" : ""} in reserve`;
+      line.append(side, ` ${formatWeight(set.load)} × ${set.reps.length} · ${Math.round(best)}°/s best · loss ${percentText(set.velocityLoss)}${reserve}`);
       item.append(line);
     }
     historyList.append(item);
@@ -664,10 +814,30 @@ function downloadJson(data: unknown, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-/** Runs once per new camera frame. */
-function onFrame(): void {
+/** Show an error that would otherwise pass unseen, and log it once per distinct message. */
+let lastReportedError: string | null = null;
+function reportError(error: unknown): void {
+  const message = errorMessage(error);
+  if (message !== lastReportedError) console.error(error);
+  lastReportedError = message;
+  const text = `Something went wrong: ${message}. Tracking continues; reload the page if it misbehaves.`;
+  setStatus(text, true);
+  showNotice(text, 8000);
+}
+
+window.addEventListener("error", (event) => reportError(event.error ?? event.message));
+window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+
+/** Runs once per new camera frame. A throw is shown, and the next frame is still requested. */
+function onFrame(_callbackTime: number, timing: VideoFrameCallbackMetadata): void {
+  runFrame(() => processFrame(timing), reportError, () => video.requestVideoFrameCallback(onFrame));
+}
+
+function processFrame(timing: VideoFrameCallbackMetadata): void {
   if (detector && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
     const now = performance.now();
+    // Tracking runs on when the frame was taken; timers the page shows run on now.
+    const frameTime = frameClock.time(timing, now);
     if (lastFrameAt) frameIntervalMs = frameIntervalMs ? frameIntervalMs * 0.9 + (now - lastFrameAt) * 0.1 : now - lastFrameAt;
     lastFrameAt = now;
 
@@ -678,12 +848,12 @@ function onFrame(): void {
       else tracker.recalibrate();
     }
 
-    const pose: Pose | null = detector.detect(video, now);
-    snapshots = tracker.update(pose, now, { width: canvas.width, height: canvas.height });
+    const pose: Pose | null = detector.detect(video, frameTime);
+    snapshots = tracker.update(pose, frameTime, { width: canvas.width, height: canvas.height });
     handleSnapshots(snapshots, now);
 
     if (landmarkRecording) {
-      landmarkRecording.frames.push(recordFrame(pose, now - landmarkRecording.startedAt));
+      landmarkRecording.frames.push(recordFrame(pose, Math.max(0, frameTime - landmarkRecording.startedAt)));
       if (now - landmarkRecording.startedAt >= MAX_LANDMARK_RECORDING_MS) saveLandmarkRecording();
     }
 
@@ -692,7 +862,6 @@ function onFrame(): void {
     renderDebug();
     setStatus(statusText(pose !== null, now));
   }
-  video.requestVideoFrameCallback(onFrame);
 }
 
 function toggleSession(kind: Session["kind"]): void {
@@ -763,16 +932,22 @@ historyToggle.addEventListener("click", () => {
   renderHistory();
 });
 exportHistoryButton.addEventListener("click", () => {
-  downloadJson(exportHistory(Object.keys(EXERCISES)), `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
+  downloadJson({ ...exportHistory(Object.keys(EXERCISES)), plannedSessions: exportPlannedSessions(Object.keys(EXERCISES)) }, `form-trainer-history-${new Date().toISOString().slice(0, 10)}.json`);
 });
 importHistoryButton.addEventListener("click", () => importFileInput.click());
 importFileInput.addEventListener("change", async () => {
   const file = importFileInput.files?.[0];
   importFileInput.value = "";
   if (!file) return;
-  const added = importHistory(await file.text(), Object.keys(EXERCISES));
+  const text = await file.text();
+  const added = importHistory(text, Object.keys(EXERCISES));
   const total = added ? Object.values(added).reduce((sum, n) => sum + n, 0) : 0;
-  setStatus(added ? `Imported ${total} new set${total === 1 ? "" : "s"}` : "That file is not a Form Trainer history export; nothing was changed.", !added);
+  // Planned-session records ride along; a file from before they were exported has none.
+  const plansRead = added ? importPlannedSessions(text, Object.keys(EXERCISES)) !== null : true;
+  setStatus(
+    added ? `Imported ${total} new set${total === 1 ? "" : "s"}${plansRead ? "" : " (its planned-session records could not be read, so they were left out)"}` : "That file is not a Form Trainer history export; nothing was changed.",
+    !added,
+  );
   renderHistory();
   updatePlans();
 });
@@ -785,7 +960,7 @@ exerciseSelect.addEventListener("change", () => {
   renderWeight();
   renderHistory();
   updatePlans();
-  tracker = new MotionTracker(exercise);
+  tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
   snapshots = null;
   lastDistance = noDistances();
   golden = loadGolden(exercise.name);

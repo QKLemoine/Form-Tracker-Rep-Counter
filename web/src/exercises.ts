@@ -32,6 +32,12 @@ export interface Exercise {
    * taken as a real fast move after all.
    */
   maxAngularSpeed: number;
+  /**
+   * Which part of the rep is the lift (concentric): "towardPeak" when it runs from rest to the peak of
+   * the range and the lowering comes after (a curl), "fromPeak" when the rep lowers to the peak first
+   * and lifts back to rest (a squat, whose rest is standing and whose peak is the bottom).
+   */
+  concentric: "towardPeak" | "fromPeak";
   /** The angles the angle-based form scorer compares, for the side doing the rep. */
   scoredAngles: readonly BodyAngle[];
   /** True while the range is an uncalibrated placeholder. */
@@ -76,6 +82,7 @@ export const EXERCISES: Record<string, Exercise> = {
     // Provisional, to be tuned on recorded fast reps (videos/curl-*-fast). On the recorded curls the
     // visible elbow's real speed stayed under about 550 degrees/s, while misreads jumped 770-3000.
     maxAngularSpeed: 650,
+    concentric: "towardPeak",
     // The shoulder angle catches the elbow drifting forward; trunk lean catches a swing.
     scoredAngles: ["elbow", "shoulder", "trunk_lean"],
   },
@@ -86,6 +93,8 @@ export const EXERCISES: Record<string, Exercise> = {
     angleRange: [170, 90],
     // Placeholder: no squat footage yet. A controlled squat's knee moves well under this.
     maxAngularSpeed: 500,
+    // Down to the bottom, then the lift back up to standing.
+    concentric: "fromPeak",
     scoredAngles: ["knee", "hip", "trunk_lean"],
     experimental: true,
   },

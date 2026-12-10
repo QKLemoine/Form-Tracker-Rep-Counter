@@ -5,14 +5,16 @@
 import { DEFAULT_CALIBRATION_CONFIG, RangeCalibrator, type CalibrationConfig, type RepRejection } from "./calibration";
 import { SIDES, angleToPercent, jointAngle, type AngleRange, type Exercise, type Point, type Side } from "./exercises";
 import { HysteresisGate, OneEuroFilter } from "./filters";
+import type { ModelVariant } from "./poseModels";
 import { sideFrame, torsoLean, type Frame } from "./formScoring";
 import { JOINTS, MEDIAPIPE_LANDMARK, frameFromPose, interpolateFrame, type PoseTrackFrame } from "./poseTrack";
 import { DEFAULT_REP_CONFIG, RepTracker, type RepConfig, type RepPhase } from "./repTracker";
+import { imageAngleFrame, repView, type RepView } from "./view";
 
 /** One pose, indexable by MediaPipe landmark id. */
 export interface PoseInput {
-  /** Position in the image, normalized to 0-1 per axis, with a visibility score. */
-  image: ArrayLike<{ x: number; y: number; visibility?: number }>;
+  /** Position in the image, normalized to 0-1 per axis, with visibility (not occluded) and presence (in the frame) scores. */
+  image: ArrayLike<{ x: number; y: number; visibility?: number; presence?: number }>;
   /** Estimated 3D position in metres. */
   world: ArrayLike<{ x: number; y: number; z: number }>;
 }
@@ -23,6 +25,8 @@ export interface TrackingConfig {
   /** A visible side becomes hidden once that has been below this for `visibilityFrames` frames. Frames below it are never used. */
   visibilityExit: number;
   visibilityFrames: number;
+  /** A frame whose least present joint scores below this is never used: the pose model thinks that joint is out of the picture. */
+  presenceMin: number;
   /** A rep in progress is dropped once its side has gone this long without a usable frame. */
   hiddenGraceMs: number;
   /** After a gap this long the angle filter starts fresh instead of blending in stale values. */
@@ -38,10 +42,23 @@ export interface TrackingConfig {
   calibration: CalibrationConfig;
 }
 
+/**
+ * Visibility is an uncalibrated score whose scale differs by pose model, so each has its own thresholds.
+ * Measured on the audit's recorded curls (docs/audit, CV-3): a hidden arm's least visible joint stays
+ * under 0.12 with full and 0.07 with heavy (0.42 with lite, which the enter threshold keeps out),
+ * while heavy scores a clearly visible arm far lower than full does (side-on p5 0.61 vs 0.93).
+ */
+export const VISIBILITY_THRESHOLDS: Record<ModelVariant, { visibilityEnter: number; visibilityExit: number }> = {
+  lite: { visibilityEnter: 0.6, visibilityExit: 0.4 },
+  full: { visibilityEnter: 0.6, visibilityExit: 0.4 },
+  heavy: { visibilityEnter: 0.4, visibilityExit: 0.2 },
+};
+
 export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
-  visibilityEnter: 0.6,
-  visibilityExit: 0.4,
+  ...VISIBILITY_THRESHOLDS.full,
   visibilityFrames: 3,
+  // Above 0.5 on all but about 1% of a visible arm's frames in the same footage.
+  presenceMin: 0.5,
   hiddenGraceMs: 1000,
   filterResetMs: 500,
   jumpConfirmFrames: 3,
@@ -52,10 +69,17 @@ export const DEFAULT_TRACKING_CONFIG: TrackingConfig = {
   calibration: DEFAULT_CALIBRATION_CONFIG,
 };
 
+/** The default config with the visibility thresholds for `variant`, the pose model the landmarks come from. */
+export function trackingConfigFor(variant: ModelVariant): TrackingConfig {
+  return { ...DEFAULT_TRACKING_CONFIG, ...VISIBILITY_THRESHOLDS[variant] };
+}
+
 /** One frame of a rep, in the form each scorer reads: image positions (formScoring.ts) and the PoseTrack frame (angleScoring.ts). */
 export interface RepSample {
   position: Frame;
   pose: PoseTrackFrame;
+  /** `pose` with its angles measured in the flat image (view.ts): the side-on velocity signal. Absent on samples built by hand, which then use `pose`. */
+  image?: PoseTrackFrame;
 }
 
 /** Something calibration did on this frame, for the page to tell the person about. */
@@ -90,6 +114,12 @@ export interface SideSnapshot {
   count: number;
   /** The frames of the rep completed on this frame, for form scoring, or null. */
   completedRep: RepSample[] | null;
+  /** The camera view over the completed rep, which says whether its velocity counts; null with no completed rep. */
+  completedRepView: RepView | null;
+  /** True on the frame a rep that left rest fell back without reaching the top (repTracker.ts `failedPercent`): a failed rep. */
+  failedRep: boolean;
+  /** The frames at rest just before the completed rep, for velocity.ts to time its lift from; empty without a completed rep. */
+  completedRepLeadIn: RepSample[];
 }
 
 class SideTracker {
@@ -108,7 +138,7 @@ class SideTracker {
   private jump: { angle: number; t: number }[] = [];
   /** The last used frame's sample, and the frames skipped since, to fill in if the side comes back within the grace period. */
   private lastSample: RepSample | null = null;
-  private skipped: PoseTrackFrame[] = [];
+  private skipped: Required<Pick<RepSample, "pose" | "image">>[] = [];
 
   constructor(
     private readonly side: Side,
@@ -178,14 +208,15 @@ class SideTracker {
     const ids = this.exercise.joints[this.side];
     const joints = JOINTS.filter((joint) => ids.includes(MEDIAPIPE_LANDMARK[joint]));
     return this.skipped.map((gap) => {
-      const pose = interpolateFrame(before.pose, next.pose, gap, joints);
-      const f = (gap.t - before.pose.t) / (next.pose.t - before.pose.t);
-      return { position: before.position.map((v, i) => v + (next.position[i] - v) * f), pose };
+      const pose = interpolateFrame(before.pose, next.pose, gap.pose, joints);
+      const image = interpolateFrame(before.image!, next.image!, gap.image, joints);
+      const f = (gap.pose.t - before.pose.t) / (next.pose.t - before.pose.t);
+      return { position: before.position.map((v, i) => v + (next.position[i] - v) * f), pose, image };
     });
   }
 
-  /** `trackFrame` is this frame as PoseTrack, shared by both sides. */
-  update(pose: PoseInput | null, trackFrame: PoseTrackFrame, timeMs: number, imageSize: { width: number; height: number }): SideSnapshot {
+  /** `trackFrame` is this frame as PoseTrack, and `imageFrame` the same with image angles, both shared by both sides. */
+  update(pose: PoseInput | null, trackFrame: PoseTrackFrame, imageFrame: PoseTrackFrame, timeMs: number, imageSize: { width: number; height: number }): SideSnapshot {
     const joints = this.exercise.joints[this.side];
     const jointVisibility = pose ? joints.map((id) => pose.image[id].visibility ?? 0) : null;
     const leastVisible = jointVisibility ? Math.min(...jointVisibility) : 0;
@@ -200,16 +231,20 @@ class SideTracker {
     // A frame is only used while the side is visible and this frame itself is confident: the pose
     // model still reports a guessed position for a hidden limb, and that guess moves like a real rep.
     // Nor is a frame whose angle jumps faster than the limb can move: a misread, even when confident.
-    const confident = pose !== null && rawAngle !== null && visible && leastVisible >= this.config.visibilityExit;
+    // A non-finite coordinate is a missing pose: it would pass the jump check and stick in the filter.
+    const finite = pose !== null && rawAngle !== null && Number.isFinite(rawAngle) && joints.every((id) => Number.isFinite(pose.image[id].x) && Number.isFinite(pose.image[id].y));
+    const present = pose !== null && joints.every((id) => (pose.image[id].presence ?? 1) >= this.config.presenceMin);
+    const confident = finite && present && visible && leastVisible >= this.config.visibilityExit;
     const usable = confident && this.plausible(rawAngle!, timeMs);
     let completedRep: RepSample[] | null = null;
     let calibrationEvent: CalibrationEvent | null = null;
+    const failedBefore = this.reps.failed;
     if (usable) {
       if (timeMs - this.lastUsedAt > this.config.filterResetMs) this.filter.reset();
       this.angle = this.filter.filter(rawAngle, timeMs);
       this.percent = angleToPercent(this.angle, this.range);
       const frame = sideFrame(toPixels, this.exercise, this.side);
-      const sample = { position: frame, pose: trackFrame };
+      const sample = { position: frame, pose: trackFrame, image: imageFrame };
       // Frames skipped within the grace period are filled in, so the rep's record has no hole.
       if (this.lastSample && this.skipped.length > 0) this.reps.appendFrames(this.fillGap(sample));
       completedRep = this.reps.update(this.percent, sample, timeMs);
@@ -239,7 +274,7 @@ class SideTracker {
       this.lastSample = null;
       this.skipped = [];
     } else if (this.lastSample) {
-      this.skipped.push(trackFrame);
+      this.skipped.push({ pose: trackFrame, image: imageFrame });
     }
 
     return {
@@ -258,6 +293,9 @@ class SideTracker {
       phase: this.reps.phase,
       count: this.reps.count,
       completedRep,
+      completedRepView: completedRep ? repView(completedRep) : null,
+      failedRep: this.reps.failed > failedBefore,
+      completedRepLeadIn: completedRep ? this.reps.lastLeadIn : [],
     };
   }
 }
@@ -273,7 +311,11 @@ export class MotionTracker {
   /** Advance by one camera frame. `pose` is null when no one is in view. */
   update(pose: PoseInput | null, timeMs: number, imageSize: { width: number; height: number }): Record<Side, SideSnapshot> {
     const trackFrame = frameFromPose(pose, timeMs);
-    return { left: this.sides.left.update(pose, trackFrame, timeMs, imageSize), right: this.sides.right.update(pose, trackFrame, timeMs, imageSize) };
+    const imageFrame = imageAngleFrame(trackFrame, pose, imageSize);
+    return {
+      left: this.sides.left.update(pose, trackFrame, imageFrame, timeMs, imageSize),
+      right: this.sides.right.update(pose, trackFrame, imageFrame, timeMs, imageSize),
+    };
   }
 
   /** Use a fixed range for one side, or null to go back to the exercise's default. */
