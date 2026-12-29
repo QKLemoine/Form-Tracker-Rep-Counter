@@ -905,51 +905,52 @@ function renderHistory(): void {
   if (historyPanel.hidden) return;
   const days = trainingDays(loadHistory(exercise.name)).slice(-HISTORY_DAYS).reverse();
   historyList.replaceChildren();
-  // One glance before the log: sets on the training days of the last 7 days, counting what is listed below.
+  // One glance before the log: the training days of the last 7 days, counting what is listed below.
   const weekAgo = dayKey(addDays(new Date(), -6).getTime());
-  const recentSets = days.filter(({ day }) => day >= weekAgo).reduce((sum, { sets }) => sum + sets.length, 0);
+  const recentDays = days.filter(({ day }) => day >= weekAgo);
+  const recent = recentDays.flatMap(({ sets }) => sets);
   historySummary.hidden = days.length === 0;
-  const stat = Object.assign(document.createElement("span"), { className: "stat-n", textContent: String(recentSets) });
-  historySummary.replaceChildren(stat, `${recentSets === 1 ? "set" : "sets"} in the last 7 days`);
-  if (days.length > 0) {
-    const head = document.createElement("li");
-    head.className = "history-head";
-    const row = document.createElement("div");
-    row.className = "set";
-    row.append(...["Side", "Load × reps", "Best", "Loss", "RIR"].map((text) => Object.assign(document.createElement("span"), { textContent: text })));
-    head.append(row);
-    historyList.append(head);
-  }
+  const stat = (label: string, value: number) => {
+    const box = Object.assign(document.createElement("div"), { className: "stat", textContent: label });
+    box.append(Object.assign(document.createElement("span"), { className: "stat-n", textContent: String(value) }));
+    return box;
+  };
+  historySummary.replaceChildren(
+    Object.assign(document.createElement("p"), { className: "eyebrow stat-title", textContent: "Last 7 days" }),
+    stat("Sets", recent.length),
+    stat("Reps", recent.reduce((sum, set) => sum + set.reps.length, 0)),
+    stat("Days trained", recentDays.length),
+  );
   if (days.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "notice info";
-    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet.`;
-    historyList.append(empty);
+    historyList.append(emptyState("li", "empty-history", "No sets yet", `No ${exercise.label.toLowerCase()} sets logged yet.`));
     return;
   }
+  const el = (tag: "span" | "strong" | "small", text: string) => Object.assign(document.createElement(tag), { textContent: text });
   for (const { day, sets } of days) {
     const item = document.createElement("li");
-    item.className = "card";
-    const heading = document.createElement("div");
-    heading.className = "day";
+    item.className = "day-group";
+    const heading = document.createElement("h2");
+    heading.className = "day eyebrow";
     heading.textContent = new Date(`${day}T00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-    item.append(heading);
+    const card = document.createElement("div");
+    card.className = "card list";
     for (const set of sets) {
       const line = document.createElement("div");
       line.className = "set";
-      const side = document.createElement("span");
-      side.dataset.side = set.side;
-      side.textContent = capitalized(set.side);
+      const main = document.createElement("div");
+      main.className = "set-main";
+      const name = el("strong", `${capitalized(set.side)} · ${formatWeight(set.load)}`);
+      name.dataset.side = set.side;
+      const rir = set.rir === undefined ? "" : ` · RIR ${set.rir}${set.rir === RIR_MAX ? "+" : ""}`;
+      main.append(name, el("small", `−${percentText(set.velocityLoss)} loss${rir}`));
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      const cells = [
-        `${formatWeight(set.load)} × ${set.reps.length}`,
-        `${Math.round(best)}°/s`,
-        `−${percentText(set.velocityLoss)}`,
-        set.rir === undefined ? "" : `RIR ${set.rir}${set.rir === RIR_MAX ? "+" : ""}`,
-      ].map((text) => Object.assign(document.createElement("span"), { textContent: text }));
-      line.append(side, ...cells);
-      item.append(line);
+      const values = document.createElement("div");
+      values.className = "set-values";
+      values.append(el("span", `${set.reps.length} reps`), el("small", `best ${Math.round(best)}°/s`));
+      line.append(main, values);
+      card.append(line);
     }
+    item.append(heading, card);
     historyList.append(item);
   }
 }
