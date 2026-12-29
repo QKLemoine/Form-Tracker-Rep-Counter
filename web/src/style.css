@@ -1917,3 +1917,49 @@ input[type="range"]::-moz-range-thumb {
   color: var(--ink);
   font-weight: 600;
 }
+
+/* "How your plan works": read first, above the cards and charts. */
+.plan-explainer {
+  padding: 20px;
+  margin-bottom: 24px;
+}
+
+.plan-explainer-title {
+  margin: 0 0 12px;
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.plan-explainer-points {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-explainer-points li {
+  position: relative;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.plan-explainer-points li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.6em;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.plan-explainer-points strong {
+  color: var(--ink);
+  font-weight: 600;
+}
