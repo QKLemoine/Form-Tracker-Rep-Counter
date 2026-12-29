@@ -1901,3 +1901,19 @@ input[type="range"]::-moz-range-thumb {
     transition: none !important;
   }
 }
+
+/* The one-side-at-a-time note: the first thing read on the setup card, set apart from the steps. */
+.setup-note {
+  margin: 0 0 20px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.setup-note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
