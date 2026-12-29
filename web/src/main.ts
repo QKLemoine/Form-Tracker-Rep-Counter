@@ -168,6 +168,9 @@ let lastVelocity: Record<Side, RepVelocity | null> = { left: null, right: null }
 let lastRepUpdate: Record<Side, RepUpdate | null> = { left: null, right: null };
 /** Each side's last rep's camera view; a rep filmed too far from side-on gets no velocity. */
 let lastView: Record<Side, RepView | null> = { left: null, right: null };
+/** Each side's tracker count when its last set ended, so the HUD counts this set's reps and End set knows reps happened. */
+let countAtSetEnd: Record<Side, number> = { left: 0, right: 0 };
+const repsThisSet = (side: Side) => Math.max(0, (snapshots?.[side]?.count ?? 0) - countAtSetEnd[side]);
 /** The weight entered for the current exercise, in kg, and the unit it is shown in. */
 let loadPreference: LoadPreference = loadLoadPreference(exercise.name);
 
@@ -403,6 +406,7 @@ function logSet(set: SetRecord | null): void {
   lastRepUpdate[set.side] = null;
   lastVelocity[set.side] = null;
   lastView[set.side] = null;
+  countAtSetEnd[set.side] = snapshots?.[set.side]?.count ?? countAtSetEnd[set.side];
   if (set.reps.length < MIN_SET_REPS) return;
   // The first set of a planned session starts it: store what was planned, once per side and day.
   const planned = sidePlans.find((p) => p.side === set.side)?.planned;
@@ -695,7 +699,11 @@ function renderPlan(): void {
 }
 
 function endSets(): void {
+  // Reps filmed off side-on are counted but never timed, so they open no set; End set still ends them.
+  const untimed = SIDES.some((side) => repsThisSet(side) > 0 && !setTrackers[side].set);
   for (const side of SIDES) logSet(setTrackers[side].end());
+  for (const side of SIDES) countAtSetEnd[side] = snapshots?.[side]?.count ?? 0;
+  if (untimed) showNotice("Set ended. Reps filmed off side-on were counted but not timed, so they weren't logged.", 4000, "warn");
 }
 
 /** Measure a completed rep's velocity and add it to its side's set. */
@@ -770,7 +778,7 @@ function renderHud(): void {
     const snap = snapshots?.[side];
     const els = hud[side];
     const distance = lastDistance[side][scorer];
-    els.reps.textContent = String(snap?.count ?? 0);
+    els.reps.textContent = String(repsThisSet(side));
     // A hidden side keeps its last value instead of dropping to zero.
     const percent = Math.max(0, Math.min(100, snap?.percent ?? 0));
     els.bar.style.strokeDasharray = `${percent} 100`;
@@ -795,7 +803,7 @@ function renderHud(): void {
     els.all.forEach((el) => el.classList.toggle("hidden-side", !snap?.visible));
   }
   stage.classList.toggle("stop", anyStop);
-  endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set);
+  endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set || repsThisSet(side) > 0);
   toolLabel(calibrateButton).textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
   calibrateButton.classList.toggle("active", session?.kind === "calibrate");
   toolLabel(recordButton).textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
@@ -1130,6 +1138,7 @@ exerciseSelect.addEventListener("change", () => {
   updatePlans();
   tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
   snapshots = null;
+  countAtSetEnd = { left: 0, right: 0 };
   lastDistance = noDistances();
   golden = loadGolden(exercise.name);
   angleGoldens = loadAngleGoldens(exercise.name);
