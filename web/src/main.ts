@@ -274,8 +274,10 @@ async function startCamera(): Promise<void> {
 }
 
 /** Vertical room fitStage keeps clear around the stage: the status banner, the gaps, and (on one column) End set below it. */
-const STATUS_LINE = 46;
+const STATUS_LINE = 28;
 const STAGE_GAPS = 28;
+/** The least width the controls beside the stage keep on wide screens, as in style.css. */
+const SIDE_COLUMN = 320;
 /** Layout breakpoints, as in style.css: tabs move to the top bar at TABLET, the stage gets its own column at WIDE. */
 const TABLET = "(min-width: 720px)";
 const WIDE = "(min-width: 960px)";
@@ -289,8 +291,12 @@ function fitStage(): void {
   const wide = matchMedia(WIDE).matches;
   const tablet = matchMedia(TABLET).matches;
   const pageWidth = document.documentElement.clientWidth;
-  // Its own column when wide, edge to edge on a phone.
-  const maxWidth = wide ? parseFloat(getComputedStyle(trainView).gridTemplateColumns) : tablet ? pageWidth - 64 : pageWidth;
+  // Beside the controls when wide, edge to edge on a phone.
+  let maxWidth = tablet ? pageWidth - 64 : pageWidth;
+  if (wide) {
+    const { paddingLeft, paddingRight, columnGap } = getComputedStyle(trainView);
+    maxWidth = trainView.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - parseFloat(columnGap) - SIDE_COLUMN;
+  }
   // Leave room for the header, and on one column the status, End set and the tab bar, so they show without scrolling.
   const navRoom = tablet ? 0 : tabBar.offsetHeight;
   const under = wide ? 24 : STATUS_LINE + endSetButton.offsetHeight;

@@ -27,6 +27,8 @@
   --accent-press: #c2410c;
   --accent-ink: #c2410c;
   --accent-tint: #fde9e1;
+  --nav-accent: #e14a16; /* logo mark and current tab */
+  --nav-accent-ink: #c2410c;
   --good: #0e8a3e;
   --good-tint: #e3f4e8;
   --warn: #9a4a06;
@@ -64,6 +66,8 @@ body.running:has(#train-tab[aria-current="page"]) {
   --line: rgb(255 255 255 / 0.1);
   --accent-ink: #ff7a47;
   --accent-tint: #3a1d12;
+  --nav-accent: #fff; /* on the workout screen red means STOP only */
+  --nav-accent-ink: #fff;
   --warn: #fbbf59;
   --warn-tint: #33240d;
   --shadow: 0 0 0 0.5px var(--line);
@@ -170,7 +174,7 @@ svg:not(.chart, .brand-mark) {
 .brand-mark {
   width: 20px;
   height: 20px;
-  fill: var(--accent);
+  fill: var(--nav-accent);
 }
 
 .brand h1 {
@@ -295,11 +299,11 @@ button.tab:active {
 }
 
 button.tab[aria-current="page"] {
-  color: var(--accent-ink);
+  color: var(--nav-accent-ink);
 }
 
 .tab[aria-current="page"] svg {
-  color: var(--accent);
+  color: var(--nav-accent);
 }
 
 button.tab:focus-visible {
@@ -579,37 +583,45 @@ summary:focus-visible {
 .exercise-row select {
   flex: 1;
   height: 60px;
-  margin-right: -6px;
+  margin-right: -11px; /* puts the drawn chevron on the row's right edge */
   font-weight: 600;
   text-align: right;
   text-align-last: right;
 }
 
+/* A filled field, so it reads as editable; the whole row is its label and so its target. */
 .weight input {
-  flex: 1;
-  width: 0;
-  height: 52px;
-  padding: 0 4px;
+  flex: none;
+  width: 96px;
+  height: 40px;
+  min-height: 40px;
+  margin-left: auto;
+  padding: 0 12px;
+  border-radius: 10px;
+  background-color: var(--surface-2);
   font-family: var(--display);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.weight input:focus-visible {
+  outline-offset: 0;
 }
 
 .weight input::placeholder {
   color: var(--muted);
 }
 
-/* A 36px pill inside a 48px target. */
+/* A 40px pill inside a 48px target. */
 .weight select {
   flex: none;
   width: 72px;
   height: 48px;
-  margin-right: -4px;
   padding: 0 26px 0 14px;
   border: solid transparent;
-  border-width: 6px 0;
+  border-width: 4px 0;
   border-radius: 24px / 24px;
   background-color: var(--surface-2);
   background-clip: padding-box;
@@ -659,7 +671,7 @@ body:not(.running) #end-set {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: rgb(255 59 48 / 0.18);
+  background: rgb(255 59 48 / 0.1);
   box-shadow: inset 0 0 0 6px var(--stop);
   pointer-events: none;
   animation: stop-in 200ms ease-out;
@@ -929,7 +941,25 @@ body.running .set-card #end-set:disabled {
 }
 
 body.running .status:not(.error) {
-  background: var(--surface);
+  min-height: 28px;
+  padding: 4px 0 4px 16px;
+  background: none;
+  color: var(--muted);
+  line-height: 20px;
+}
+
+body.running .status:not(.error)::before {
+  left: 0;
+  top: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  mask: none;
+}
+
+body.running .tools-row button.active {
+  background: #fff;
+  color: #121212;
 }
 
 /* ---- Reps-in-reserve prompts ---- */
@@ -1172,6 +1202,13 @@ details[open] > summary::after {
   font-size: 15px;
 }
 
+.plan-card .adherence {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 14px;
+}
+
 .meta {
   color: var(--muted);
   font-size: 13px;
@@ -1321,8 +1358,7 @@ input[type="range"]::-moz-range-thumb {
   clear: both;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
-  margin: 0 -8px;
+  gap: 6px;
   padding-top: 4px;
 }
 
@@ -1340,7 +1376,7 @@ input[type="range"]::-moz-range-thumb {
 .weekday-list button::before {
   content: "";
   position: absolute;
-  inset: 0 -2px;
+  inset: 0 -3px;
 }
 
 .weekday-list button svg {
@@ -1400,6 +1436,11 @@ input[type="range"]::-moz-range-thumb {
 .chart .grid {
   stroke: var(--line);
   stroke-dasharray: 2 4;
+}
+
+.chart line,
+.chart path {
+  vector-effect: non-scaling-stroke;
 }
 
 .chart .label {
@@ -1607,6 +1648,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .set small {
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   font-size: 13px;
   font-weight: 400;
@@ -1706,7 +1748,7 @@ input[type="range"]::-moz-range-thumb {
     right: 16px;
     bottom: 0;
     height: 2px;
-    background: var(--accent);
+    background: var(--nav-accent);
   }
 
   .tab-pill {
@@ -1746,13 +1788,23 @@ input[type="range"]::-moz-range-thumb {
     padding-block: 32px 64px;
   }
 
-  .weekday-list {
-    gap: 6px;
-    margin: 0;
-  }
-
   .stat-n {
     font-size: 40px;
+  }
+
+  /* The chart is drawn about 1.35 times its viewBox here, so 8 units is 11px. */
+  .chart .label {
+    font-size: 8px;
+  }
+
+  .chart .flag {
+    transform: scaleX(0.75);
+    transform-box: fill-box;
+    transform-origin: right;
+  }
+
+  .chart .limit-label {
+    transform: translateX(8px);
   }
 }
 
@@ -1766,9 +1818,27 @@ input[type="range"]::-moz-range-thumb {
     gap: 24px;
   }
 
+  /* The stage takes its own width from the left edge; the controls get the rest (fitStage keeps 320px for them). */
   body.running .train {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-columns: auto minmax(320px, 1fr);
     gap: 24px;
+  }
+
+  body.running .stage {
+    justify-self: start;
+  }
+
+  /* Idle: This set leads the right column, and the hero starts level with its card, below the label. */
+  body:not(.running) .set-card {
+    order: -1;
+  }
+
+  .set-card .eyebrow {
+    height: 16px;
+  }
+
+  body:not(.running) .setup-card {
+    margin-top: 24px;
   }
 
   .setup-card,
@@ -1803,6 +1873,15 @@ input[type="range"]::-moz-range-thumb {
 
   .history .view-body > #debug {
     grid-column: 2;
+  }
+
+  .page-foot {
+    justify-content: flex-start;
+  }
+
+  .page-foot button {
+    min-width: 48px;
+    padding-inline: 4px;
   }
 
   .hero-title {
