@@ -48,6 +48,10 @@
   --nav-h: 56px;
   --top-h: 52px;
   --page-pad: 16px;
+  /* The widest the shell's content gets (header, Plan, History, idle Train); it grows in steps with the screen. */
+  --content-max: 1080px;
+  /* The controls beside the video while a set runs, on screens wide or landscape enough for two columns. */
+  --rail: clamp(300px, 24vw, 380px);
   --ease: cubic-bezier(0.25, 1, 0.5, 1);
   --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --display: Archivo, Inter, ui-sans-serif, system-ui, sans-serif;
@@ -516,6 +520,7 @@ summary:focus-visible {
 }
 
 .setup-steps {
+  max-width: 640px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -915,6 +920,20 @@ body:not(.running) #end-set {
   }
 }
 
+/* A narrow stage (a portrait video on a phone held sideways): each panel is too narrow for Speed and Form side by
+   side, so they stack. */
+@container (max-width: 260px) {
+  .stats {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .side-note {
+    padding-inline: 6px;
+    white-space: normal;
+  }
+}
+
 /* ---- While the camera runs: a dark workout screen with few things on it ---- */
 
 body.running .train {
@@ -1116,11 +1135,29 @@ details[open] > summary::after {
   stroke: none;
 }
 
-/* ---- Plan: one card per arm, then settings ---- */
+/* ---- Plan: how it works, one card per arm, then settings ---- */
+
+/* On one column the aside is invisible to layout, so the order reads explainer, the arm cards, then settings;
+   on wide screens it becomes a side column (see the layout section). */
+.plan-aside {
+  display: contents;
+}
+
+.plan-explainer {
+  order: 1;
+}
 
 .plan-sides {
+  order: 2;
   display: grid;
+  /* Two arm cards side by side once each can be about 340px wide. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  align-items: start;
   gap: 12px;
+}
+
+.plan-settings {
+  order: 3;
 }
 
 .card.plan-card {
@@ -1128,6 +1165,8 @@ details[open] > summary::after {
   flex-direction: column;
   gap: 12px;
   padding-bottom: 0;
+  /* Chart labels size to the card, not the viewport (see Charts). */
+  container-type: inline-size;
 }
 
 .next {
@@ -1500,6 +1539,30 @@ input[type="range"]::-moz-range-thumb {
   fill: var(--ink);
 }
 
+/* Charts draw their 320-unit viewBox at the card's width (up to 440px), so labels shrink in units as the card grows
+   to stay about 11px on screen. */
+@container (min-width: 380px) {
+  .chart .label {
+    font-size: 9.5px;
+  }
+}
+
+@container (min-width: 430px) {
+  .chart .label {
+    font-size: 8px;
+  }
+
+  .chart .flag {
+    transform: scaleX(0.75);
+    transform-box: fill-box;
+    transform-origin: right;
+  }
+
+  .chart .limit-label {
+    transform: translateX(8px);
+  }
+}
+
 .chart .dot {
   fill: var(--adaptation);
   stroke: var(--surface);
@@ -1577,13 +1640,19 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1;
 }
 
+/* Day cards fill as many ~320px columns as fit: one on a phone, two on a tablet, three on a laptop. */
 .history-list {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: 20px 16px;
+}
+
+.history-list > .empty {
+  grid-column: 1 / -1;
 }
 
 .history-main,
@@ -1704,9 +1773,15 @@ input[type="range"]::-moz-range-thumb {
   font-size: 14px;
 }
 
-/* ---- Tablet and desktop: the tabs move into the top bar ---- */
+/* ---- Layout by available space ----
+   Phone portrait is the base above. Breakpoints follow the room on screen, never the device:
+   - top bar:  720px wide, or a phone on its side (landscape, 600px+ wide, under 500px tall): the tabs move into the top bar.
+   - rail:     960px wide, or any landscape screen 600px+ wide: during a set the video gets the left and the controls a rail.
+   - wide:     960px wide: Plan and History become multi-column pages, idle Train puts the hero beside This set.
+   - 1180px and 1680px wide: the content grows (--content-max), so large screens use the room without endless lines.
+   main.ts mirrors the top bar and rail queries (TABLET, RAIL) to size the video. */
 
-@media (min-width: 720px) {
+@media (min-width: 720px), (orientation: landscape) and (min-width: 600px) and (max-height: 500px) {
   :root {
     --page-pad: 32px;
     --top-h: 64px;
@@ -1715,14 +1790,14 @@ input[type="range"]::-moz-range-thumb {
   .app-header {
     background: var(--surface);
     border-bottom: 1px solid var(--line);
-    padding-inline: max(var(--page-pad), calc((100% - 1080px) / 2 + var(--page-pad)));
+    padding-inline: max(var(--page-pad), calc((100% - var(--content-max)) / 2 + var(--page-pad)));
   }
 
   .tabbar {
     top: env(safe-area-inset-top);
     right: auto;
     bottom: auto;
-    left: calc(max(var(--page-pad), (100% - 1080px) / 2 + var(--page-pad)) + 208px);
+    left: calc(max(var(--page-pad), (100% - var(--content-max)) / 2 + var(--page-pad)) + 208px);
     height: calc(var(--top-h) - 1px);
     padding: 0;
     display: flex;
@@ -1791,41 +1866,140 @@ input[type="range"]::-moz-range-thumb {
   .stat-n {
     font-size: 40px;
   }
+}
 
-  /* The chart is drawn about 1.35 times its viewBox here, so 8 units is 11px. */
-  .chart .label {
-    font-size: 8px;
+/* A phone on its side: little height, so a slimmer top bar and page padding, clear of the notch. */
+@media (orientation: landscape) and (max-height: 500px) {
+  :root {
+    --top-h: 52px;
+    --page-pad: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
   }
 
-  .chart .flag {
-    transform: scaleX(0.75);
-    transform-box: fill-box;
-    transform-origin: right;
+  .page-title {
+    font-size: 32px;
   }
 
-  .chart .limit-label {
-    transform: translateX(8px);
+  .view-body {
+    padding-top: 20px;
   }
 }
 
+/* Before the camera starts on a phone held sideways: the hero splits in two, so Start camera shows on the first
+   screen with the steps beside it. */
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 959px) {
+  body:not(.running) .column {
+    max-width: 880px;
+  }
+
+  .setup-card {
+    max-width: 880px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto 1fr;
+    column-gap: 28px;
+    padding: 24px;
+  }
+
+  .setup-card > :not(.setup-steps) {
+    grid-column: 1;
+  }
+
+  .setup-card .setup-steps {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    align-self: center;
+  }
+
+  .setup-card .hero-title {
+    margin-bottom: 14px;
+  }
+
+  .setup-card .setup-note {
+    margin-bottom: 0;
+    font-size: 14px;
+  }
+
+  .setup-card button.primary {
+    margin-top: 16px;
+  }
+}
+
+/* ---- During a set on a wide or landscape screen: the video on the left, as large as the screen allows,
+   and a rail of controls on the right (End set first), all on one screen without page scrolling. ---- */
+
+@media (min-width: 960px), (orientation: landscape) and (min-width: 600px) {
+  body.running .train {
+    max-width: none;
+    height: calc(100dvh - var(--top-h) - env(safe-area-inset-top));
+    padding: 16px var(--page-pad);
+    display: grid;
+    grid-template-columns: auto var(--rail);
+    grid-template-rows: minmax(0, 1fr);
+    /* Video and rail sit together in the middle; fitStage gives the video all the width the rail leaves. */
+    justify-content: center;
+    align-items: start;
+    gap: 24px;
+  }
+
+  body.running .stage {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  body.running .column {
+    grid-column: 2;
+    grid-row: 1;
+    width: var(--rail);
+    max-width: none;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Room for focus rings inside the scroll box. */
+    margin: -4px;
+    padding: 4px;
+  }
+
+  /* End set and the set's fields lead the rail, under the status line; prompts after a set follow them. */
+  body.running .status {
+    order: -2;
+  }
+
+  body.running .set-card {
+    order: -1;
+  }
+
+  body.running .set-card #end-set {
+    margin-bottom: 8px;
+  }
+}
+
+/* A short landscape phone: a tighter rail so the video keeps most of the width. */
+@media (orientation: landscape) and (max-height: 500px) {
+  body.running .train {
+    padding-block: 8px;
+    gap: 16px;
+  }
+
+  :root {
+    --rail: clamp(260px, 36vw, 320px);
+  }
+
+  body.running .set-card #end-set {
+    min-height: 56px;
+  }
+}
+
+/* ---- Wide: multi-column pages ---- */
+
 @media (min-width: 960px) {
   .train {
-    max-width: 1080px;
+    max-width: var(--content-max);
     display: grid;
     grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     align-items: start;
     justify-items: center;
     gap: 24px;
-  }
-
-  /* The stage takes its own width from the left edge; the controls get the rest (fitStage keeps 320px for them). */
-  body.running .train {
-    grid-template-columns: auto minmax(320px, 1fr);
-    gap: 24px;
-  }
-
-  body.running .stage {
-    justify-self: start;
   }
 
   /* Idle: This set leads the right column, and the hero starts level with its card, below the label. */
@@ -1841,39 +2015,96 @@ input[type="range"]::-moz-range-thumb {
     margin-top: 24px;
   }
 
-  .setup-card,
-  .stage {
+  .setup-card {
     grid-column: 1;
     grid-row: 1;
     max-width: none;
   }
 
-  .column {
+  body:not(.running) .column {
     grid-column: 2;
     grid-row: 1;
     max-width: none;
   }
 
-  /* Plan and History share Train's two columns: what you read on the left, controls on the right. */
   .view-body {
-    max-width: 1080px;
+    max-width: var(--content-max);
     display: grid;
-    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     align-items: start;
-    column-gap: 24px;
+    gap: 24px;
   }
 
   .view-body > .page-head {
     grid-column: 1 / -1;
+    margin-bottom: 0;
+  }
+
+  /* Plan: how it works and the settings in a side column, the arm cards (and their charts) in the main one. */
+  .plan .view-body {
+    grid-template-columns: clamp(300px, 30%, 380px) minmax(0, 1fr);
+  }
+
+  .plan-aside {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    min-width: 0;
+  }
+
+  .plan-explainer {
+    margin-bottom: 0;
+  }
+
+  .plan-explainer-points li {
+    font-size: 15px;
   }
 
   .plan-settings {
     margin-top: 0;
   }
 
-  .history .view-body > #debug {
-    grid-column: 2;
+  .plan-sides {
+    gap: 16px;
   }
+
+  /* On a touch screen the side column stays wide enough for 48px day buttons. */
+  @media (pointer: coarse) {
+    .plan .view-body {
+      grid-template-columns: clamp(380px, 32%, 400px) minmax(0, 1fr);
+    }
+  }
+
+  /* History: the 7-day stats across the top beside export and import, then the days in columns below. */
+  .history .view-body {
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 30%, 380px);
+  }
+
+  .history-main {
+    display: contents;
+  }
+
+  #history-summary {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .history-side {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  #history-list {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    margin-top: 0;
+  }
+
+  /* No sets yet: the empty card takes the stats' place. */
+  .history .view-body:has(#history-summary[hidden]) #history-list {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
 
   .page-foot {
     justify-content: flex-start;
@@ -1893,6 +2124,33 @@ input[type="range"]::-moz-range-thumb {
   }
 }
 
+@media (min-width: 1180px) {
+  :root {
+    --content-max: 1200px;
+  }
+}
+
+@media (min-width: 1680px) {
+  :root {
+    --content-max: 1360px;
+  }
+
+  .train {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+}
+
+/* A mouse or trackpad: hover cues on the tabs and outline buttons (touch screens never see a stuck hover). */
+@media (hover: hover) and (pointer: fine) {
+  button.tab:hover {
+    color: var(--ink);
+  }
+
+  button.secondary:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1904,6 +2162,7 @@ input[type="range"]::-moz-range-thumb {
 
 /* The one-side-at-a-time note: the first thing read on the setup card, set apart from the steps. */
 .setup-note {
+  max-width: 640px;
   margin: 0 0 20px;
   padding: 12px 14px;
   border-radius: 14px;
@@ -1933,6 +2192,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .plan-explainer-points {
+  max-width: 68ch;
   display: grid;
   gap: 10px;
   margin: 0;

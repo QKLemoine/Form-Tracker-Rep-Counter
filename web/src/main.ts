@@ -107,6 +107,7 @@ const planSides = $<HTMLDivElement>("#plan-sides");
 const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
 const trainTab = $<HTMLButtonElement>("#train-tab");
 const trainView = $<HTMLElement>("#train");
+const trainColumn = $<HTMLElement>("#train > .column");
 const appHeader = $<HTMLElement>(".app-header");
 const tabBar = $<HTMLElement>(".tabbar");
 const historySummary = $<HTMLElement>("#history-summary");
@@ -276,35 +277,43 @@ async function startCamera(): Promise<void> {
   }
 }
 
-/** Vertical room fitStage keeps clear around the stage: the status banner, the gaps, and (on one column) End set below it. */
+/** The status line under the stage on one column (its min-height while running, in style.css). */
 const STATUS_LINE = 28;
-const STAGE_GAPS = 28;
-/** The least width the controls beside the stage keep on wide screens, as in style.css. */
-const SIDE_COLUMN = 320;
-/** Layout breakpoints, as in style.css: tabs move to the top bar at TABLET, the stage gets its own column at WIDE. */
-const TABLET = "(min-width: 720px)";
-const WIDE = "(min-width: 960px)";
+/** Breathing room fitStage keeps under End set on one column. */
+const STAGE_FOOT = 8;
+/**
+ * Layout breakpoints, as in style.css: the tabs move to the top bar at TABLET; during a set the controls move to a
+ * rail beside the stage at RAIL (wide screens, and any landscape screen big enough for two columns).
+ */
+const TABLET = "(min-width: 720px), (orientation: landscape) and (min-width: 600px) and (max-height: 500px)";
+const RAIL = "(min-width: 960px), (orientation: landscape) and (min-width: 600px)";
 
-/** Size the stage to the video's aspect ratio within the viewport, so the overlay lines up with the video. */
+/** Size the stage to the video's aspect ratio within the room the layout leaves it, so the overlay lines up with the video. */
 function fitStage(): void {
   const { videoWidth: w, videoHeight: h } = video;
   if (!w || !h) return;
   canvas.width = w;
   canvas.height = h;
-  const wide = matchMedia(WIDE).matches;
+  const rail = matchMedia(RAIL).matches;
   const tablet = matchMedia(TABLET).matches;
-  const pageWidth = document.documentElement.clientWidth;
-  // Beside the controls when wide, edge to edge on a phone.
-  let maxWidth = tablet ? pageWidth - 64 : pageWidth;
-  if (wide) {
-    const { paddingLeft, paddingRight, columnGap } = getComputedStyle(trainView);
-    maxWidth = trainView.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - parseFloat(columnGap) - SIDE_COLUMN;
+  const style = getComputedStyle(trainView);
+  const px = (value: string) => parseFloat(value) || 0;
+  const innerWidth = trainView.clientWidth - px(style.paddingLeft) - px(style.paddingRight);
+  const viewHeight = window.innerHeight - appHeader.offsetHeight;
+  let maxWidth: number;
+  let maxHeight: number;
+  if (rail) {
+    // Beside the rail: all the width it leaves and the full height under the top bar.
+    maxWidth = innerWidth - px(style.columnGap) - trainColumn.offsetWidth;
+    maxHeight = viewHeight - px(style.paddingTop) - px(style.paddingBottom);
+  } else {
+    // One column: edge to edge on a phone, within the page padding on a tablet. Leave room under the stage for the
+    // status line, End set and (on a phone) the tab bar, so they show without scrolling.
+    maxWidth = tablet ? innerWidth : document.documentElement.clientWidth;
+    const navRoom = tablet ? 0 : tabBar.offsetHeight;
+    const under = px(style.rowGap) + STATUS_LINE + px(getComputedStyle(trainColumn).rowGap) + endSetButton.offsetHeight + STAGE_FOOT;
+    maxHeight = Math.max(viewHeight - px(style.paddingTop) - under - navRoom, window.innerHeight * 0.4);
   }
-  // Leave room for the header, and on one column the status, End set and the tab bar, so they show without scrolling.
-  const navRoom = tablet ? 0 : tabBar.offsetHeight;
-  const under = wide ? 24 : STATUS_LINE + endSetButton.offsetHeight;
-  const reserve = appHeader.offsetHeight + under + navRoom + STAGE_GAPS;
-  const maxHeight = Math.max(window.innerHeight - reserve, window.innerHeight * 0.4);
   const scale = Math.min(maxWidth / w, maxHeight / h);
   stage.style.width = `${Math.round(w * scale)}px`;
   stage.style.height = `${Math.round(h * scale)}px`;
