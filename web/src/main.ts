@@ -51,7 +51,7 @@ const COUNTDOWN_MS = 5000;
 const GOLDEN_REPS = 3;
 /** Landmark recordings stop by themselves after this long. */
 const MAX_LANDMARK_RECORDING_MS = 60000;
-const SIDE_COLOR: Record<Side, string> = { left: "#8ab4f8", right: "#fdd663" };
+const SIDE_COLOR: Record<Side, string> = { left: "#4c8dff", right: "#2dd4bf" };
 /** A "set" of fewer reps is more likely stray movement (walking to the phone) than training, so it isn't logged. */
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
@@ -108,7 +108,6 @@ const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
 const trainTab = $<HTMLButtonElement>("#train-tab");
 const trainView = $<HTMLElement>("#train");
 const appHeader = $<HTMLElement>(".app-header");
-const setCard = $<HTMLElement>("#set-card");
 const tabBar = $<HTMLElement>(".tabbar");
 const historySummary = $<HTMLElement>("#history-summary");
 const sideEls = (side: Side) => ({
@@ -274,13 +273,12 @@ async function startCamera(): Promise<void> {
   }
 }
 
-/** Page side padding (style.css --page-pad) and the vertical room around the stage that fitStage keeps clear. */
-const PAGE_PAD = 20;
-const STATUS_LINE = 22;
-const STAGE_GAPS = 64;
-/** On wide screens, room for a logged-set notice and the reps-in-reserve card (Skip included) above the floating tab bar. */
-const PROMPT_ROOM = 250;
-const WIDE = 720;
+/** Vertical room fitStage keeps clear around the stage: the status banner, the gaps, and (on one column) End set below it. */
+const STATUS_LINE = 46;
+const STAGE_GAPS = 28;
+/** Layout breakpoints, as in style.css: tabs move to the top bar at TABLET, the stage gets its own column at WIDE. */
+const TABLET = "(min-width: 720px)";
+const WIDE = "(min-width: 960px)";
 
 /** Size the stage to the video's aspect ratio within the viewport, so the overlay lines up with the video. */
 function fitStage(): void {
@@ -288,11 +286,15 @@ function fitStage(): void {
   if (!w || !h) return;
   canvas.width = w;
   canvas.height = h;
-  const maxWidth = Math.min(document.documentElement.clientWidth - 2 * PAGE_PAD, 960);
-  // Leave room for the header, the status line, the set card and the tab bar, so they show without scrolling.
-  const navRoom = window.innerHeight - tabBar.getBoundingClientRect().top;
-  const under = Math.max(setCard.offsetHeight, document.documentElement.clientWidth >= WIDE ? PROMPT_ROOM : 0);
-  const reserve = appHeader.offsetHeight + STATUS_LINE + under + navRoom + STAGE_GAPS;
+  const wide = matchMedia(WIDE).matches;
+  const tablet = matchMedia(TABLET).matches;
+  const pageWidth = document.documentElement.clientWidth;
+  // Its own column when wide, edge to edge on a phone.
+  const maxWidth = wide ? parseFloat(getComputedStyle(trainView).gridTemplateColumns) : tablet ? pageWidth - 64 : pageWidth;
+  // Leave room for the header, and on one column the status, End set and the tab bar, so they show without scrolling.
+  const navRoom = tablet ? 0 : tabBar.offsetHeight;
+  const under = wide ? 24 : STATUS_LINE + endSetButton.offsetHeight;
+  const reserve = appHeader.offsetHeight + under + navRoom + STAGE_GAPS;
   const maxHeight = Math.max(window.innerHeight - reserve, window.innerHeight * 0.4);
   const scale = Math.min(maxWidth / w, maxHeight / h);
   stage.style.width = `${Math.round(w * scale)}px`;
