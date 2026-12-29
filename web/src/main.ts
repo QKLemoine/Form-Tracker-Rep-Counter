@@ -561,6 +561,7 @@ function renderPlan(): void {
       button.type = "button";
       button.innerHTML = CHECK_ICON;
       button.append(name);
+      if (day === new Date().getDay()) button.dataset.today = "";
       button.setAttribute("aria-pressed", String(planSettings.weekdays.includes(day)));
       button.addEventListener("click", () => {
         const weekdays = planSettings.weekdays.includes(day) ? planSettings.weekdays.filter((d) => d !== day) : [...planSettings.weekdays, day].sort();
@@ -573,11 +574,14 @@ function renderPlan(): void {
   );
   if (planPanel.hidden) return;
   if (sidePlans.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "notice info";
-    empty.textContent = plansExercise(exercise)
-      ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
-      : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
+    const empty = emptyState(
+      "div",
+      "empty-plan",
+      plansExercise(exercise) ? "No plan yet" : "Not planned yet",
+      plansExercise(exercise)
+        ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
+        : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`,
+    );
     planSides.replaceChildren(empty);
     return;
   }
@@ -617,6 +621,8 @@ function renderPlan(): void {
       title.textContent = shown.title;
       next.append(title);
       if (shown.prescription) {
+        // After "Today's sets are done. Next:" the label would only repeat it.
+        if (!doneLine) title.before(Object.assign(document.createElement("p"), { className: "next-label", textContent: "Next session" }));
         const dose = document.createElement("p");
         dose.className = "dose";
         const n = document.createElement("span");
@@ -662,7 +668,7 @@ function renderPlan(): void {
       );
       const legend = document.createElement("div");
       legend.className = "legend";
-      legend.innerHTML = `<span style="--swatch: var(--fatigue)">fatigue</span><span style="--swatch: var(--adaptation)">adaptation</span><span style="--swatch: var(--fg)">session</span>`;
+      legend.innerHTML = `<span style="--swatch: var(--fatigue)">fatigue</span><span style="--swatch: var(--adaptation)">adaptation</span><span style="--swatch: var(--ink)">session</span>`;
       const forecast = document.createElement("div");
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
@@ -884,6 +890,14 @@ function readWeight(): void {
   const kg = Number.isFinite(value) && value > 0 ? (loadPreference.unit === "lb" ? value * KG_PER_LB : value) : null;
   loadPreference = { ...loadPreference, kg };
   saveLoadPreference(exercise.name, loadPreference);
+}
+
+/** A centred icon, title and line, for a view with nothing in it yet. */
+function emptyState(tag: "div" | "li", kind: string, title: string, text: string): HTMLElement {
+  const box = document.createElement(tag);
+  box.className = `card empty ${kind}`;
+  box.append(Object.assign(document.createElement("h3"), { textContent: title }), Object.assign(document.createElement("p"), { textContent: text }));
+  return box;
 }
 
 /** The most recent training days, newest first. */
