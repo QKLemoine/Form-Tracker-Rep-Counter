@@ -698,6 +698,17 @@ function renderPlan(): void {
   );
 }
 
+/**
+ * Which way to turn so a side faces the camera: to show your left side you turn to your right, and
+ * the reverse. The arrow points the way you'll face as the preview shows you: the front camera's
+ * preview is mirrored, so your right is on the right of the screen; the back camera's is not.
+ */
+function turnHint(side: Side): { word: string; arrow: string } {
+  const turn = side === "left" ? "right" : "left";
+  const towardScreenRight = (turn === "right") === (facingMode === "user");
+  return { word: turn, arrow: towardScreenRight ? "\u2192" : "\u2190" };
+}
+
 function endSets(): void {
   // Reps filmed off side-on are counted but never timed, so they open no set; End set still ends them.
   const untimed = SIDES.some((side) => repsThisSet(side) > 0 && !setTrackers[side].set);
@@ -713,7 +724,8 @@ function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]
     // Off side-on the speed reads high by a factor that grows with the angle, so the rep is left out of the set.
     lastVelocity[side] = null;
     const yaw = snap.completedRepView?.yawDegrees;
-    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn so your side faces the camera.`);
+    const hint = turnHint(side);
+    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn ${hint.word} ${hint.arrow} so your ${side} side faces the camera.`);
     return;
   }
   const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
@@ -790,7 +802,7 @@ function renderHud(): void {
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
     const turn = !velocity && lastView[side]?.sideOn === false;
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : turn ? "turn side\u2011on" : "–";
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : turn ? `${turnHint(side).arrow} turn ${turnHint(side).word}` : "–";
     // Guidance, not a reading: shown as a pill in the speed slot.
     els.velocity.classList.toggle("guidance", turn);
     els.loss.textContent = update ? `−${percentText(update.velocityLoss)}` : "";
