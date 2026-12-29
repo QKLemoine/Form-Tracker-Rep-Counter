@@ -51,7 +51,7 @@ const COUNTDOWN_MS = 5000;
 const GOLDEN_REPS = 3;
 /** Landmark recordings stop by themselves after this long. */
 const MAX_LANDMARK_RECORDING_MS = 60000;
-const SIDE_COLOR: Record<Side, string> = { left: "#8ab4f8", right: "#fdd663" };
+const SIDE_COLOR: Record<Side, string> = { left: "#4c8dff", right: "#2dd4bf" };
 /** A "set" of fewer reps is more likely stray movement (walking to the phone) than training, so it isn't logged. */
 const MIN_SET_REPS = 2;
 /** Training days shown in the History panel. */
@@ -107,8 +107,8 @@ const planSides = $<HTMLDivElement>("#plan-sides");
 const priorSessionsInput = $<HTMLSelectElement>("#prior-sessions");
 const trainTab = $<HTMLButtonElement>("#train-tab");
 const trainView = $<HTMLElement>("#train");
+const trainColumn = $<HTMLElement>("#train > .column");
 const appHeader = $<HTMLElement>(".app-header");
-const setCard = $<HTMLElement>("#set-card");
 const tabBar = $<HTMLElement>(".tabbar");
 const historySummary = $<HTMLElement>("#history-summary");
 const sideEls = (side: Side) => ({
@@ -169,6 +169,9 @@ let lastVelocity: Record<Side, RepVelocity | null> = { left: null, right: null }
 let lastRepUpdate: Record<Side, RepUpdate | null> = { left: null, right: null };
 /** Each side's last rep's camera view; a rep filmed too far from side-on gets no velocity. */
 let lastView: Record<Side, RepView | null> = { left: null, right: null };
+/** Each side's tracker count when its last set ended, so the HUD counts this set's reps and End set knows reps happened. */
+let countAtSetEnd: Record<Side, number> = { left: 0, right: 0 };
+const repsThisSet = (side: Side) => Math.max(0, (snapshots?.[side]?.count ?? 0) - countAtSetEnd[side]);
 /** The weight entered for the current exercise, in kg, and the unit it is shown in. */
 let loadPreference: LoadPreference = loadLoadPreference(exercise.name);
 
@@ -274,26 +277,43 @@ async function startCamera(): Promise<void> {
   }
 }
 
-/** Page side padding (style.css --page-pad) and the vertical room around the stage that fitStage keeps clear. */
-const PAGE_PAD = 20;
-const STATUS_LINE = 22;
-const STAGE_GAPS = 64;
-/** On wide screens, room for a logged-set notice and the reps-in-reserve card (Skip included) above the floating tab bar. */
-const PROMPT_ROOM = 250;
-const WIDE = 720;
+/** The status line under the stage on one column (its min-height while running, in style.css). */
+const STATUS_LINE = 28;
+/** Breathing room fitStage keeps under End set on one column. */
+const STAGE_FOOT = 8;
+/**
+ * Layout breakpoints, as in style.css: the tabs move to the top bar at TABLET; during a set the controls move to a
+ * rail beside the stage at RAIL (wide screens, and any landscape screen big enough for two columns).
+ */
+const TABLET = "(min-width: 720px), (orientation: landscape) and (min-width: 600px) and (max-height: 500px)";
+const RAIL = "(min-width: 960px), (orientation: landscape) and (min-width: 600px)";
 
-/** Size the stage to the video's aspect ratio within the viewport, so the overlay lines up with the video. */
+/** Size the stage to the video's aspect ratio within the room the layout leaves it, so the overlay lines up with the video. */
 function fitStage(): void {
   const { videoWidth: w, videoHeight: h } = video;
   if (!w || !h) return;
   canvas.width = w;
   canvas.height = h;
-  const maxWidth = Math.min(document.documentElement.clientWidth - 2 * PAGE_PAD, 960);
-  // Leave room for the header, the status line, the set card and the tab bar, so they show without scrolling.
-  const navRoom = window.innerHeight - tabBar.getBoundingClientRect().top;
-  const under = Math.max(setCard.offsetHeight, document.documentElement.clientWidth >= WIDE ? PROMPT_ROOM : 0);
-  const reserve = appHeader.offsetHeight + STATUS_LINE + under + navRoom + STAGE_GAPS;
-  const maxHeight = Math.max(window.innerHeight - reserve, window.innerHeight * 0.4);
+  const rail = matchMedia(RAIL).matches;
+  const tablet = matchMedia(TABLET).matches;
+  const style = getComputedStyle(trainView);
+  const px = (value: string) => parseFloat(value) || 0;
+  const innerWidth = trainView.clientWidth - px(style.paddingLeft) - px(style.paddingRight);
+  const viewHeight = window.innerHeight - appHeader.offsetHeight;
+  let maxWidth: number;
+  let maxHeight: number;
+  if (rail) {
+    // Beside the rail: all the width it leaves and the full height under the top bar.
+    maxWidth = innerWidth - px(style.columnGap) - trainColumn.offsetWidth;
+    maxHeight = viewHeight - px(style.paddingTop) - px(style.paddingBottom);
+  } else {
+    // One column: edge to edge on a phone, within the page padding on a tablet. Leave room under the stage for the
+    // status line, End set and (on a phone) the tab bar, so they show without scrolling.
+    maxWidth = tablet ? innerWidth : document.documentElement.clientWidth;
+    const navRoom = tablet ? 0 : tabBar.offsetHeight;
+    const under = px(style.rowGap) + STATUS_LINE + px(getComputedStyle(trainColumn).rowGap) + endSetButton.offsetHeight + STAGE_FOOT;
+    maxHeight = Math.max(viewHeight - px(style.paddingTop) - under - navRoom, window.innerHeight * 0.4);
+  }
   const scale = Math.min(maxWidth / w, maxHeight / h);
   stage.style.width = `${Math.round(w * scale)}px`;
   stage.style.height = `${Math.round(h * scale)}px`;
@@ -395,6 +415,7 @@ function logSet(set: SetRecord | null): void {
   lastRepUpdate[set.side] = null;
   lastVelocity[set.side] = null;
   lastView[set.side] = null;
+  countAtSetEnd[set.side] = snapshots?.[set.side]?.count ?? countAtSetEnd[set.side];
   if (set.reps.length < MIN_SET_REPS) return;
   // The first set of a planned session starts it: store what was planned, once per side and day.
   const planned = sidePlans.find((p) => p.side === set.side)?.planned;
@@ -559,6 +580,7 @@ function renderPlan(): void {
       button.type = "button";
       button.innerHTML = CHECK_ICON;
       button.append(name);
+      if (day === new Date().getDay()) button.dataset.today = "";
       button.setAttribute("aria-pressed", String(planSettings.weekdays.includes(day)));
       button.addEventListener("click", () => {
         const weekdays = planSettings.weekdays.includes(day) ? planSettings.weekdays.filter((d) => d !== day) : [...planSettings.weekdays, day].sort();
@@ -571,11 +593,14 @@ function renderPlan(): void {
   );
   if (planPanel.hidden) return;
   if (sidePlans.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "notice info";
-    empty.textContent = plansExercise(exercise)
-      ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
-      : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`;
+    const empty = emptyState(
+      "div",
+      "empty-plan",
+      plansExercise(exercise) ? "No plan yet" : "Not planned yet",
+      plansExercise(exercise)
+        ? `No ${exercise.label.toLowerCase()} sets logged yet. Train as usual (side-on, weight entered) and a plan appears after your first set.`
+        : `${exercise.label} is experimental, so it is not planned yet: its speed readings are not reliable enough to learn from. Sets still stop at ${percentText(DEFAULT_SET_CONFIG.defaultCutoff)} velocity loss.`,
+    );
     planSides.replaceChildren(empty);
     return;
   }
@@ -615,6 +640,8 @@ function renderPlan(): void {
       title.textContent = shown.title;
       next.append(title);
       if (shown.prescription) {
+        // After "Today's sets are done. Next:" the label would only repeat it.
+        if (!doneLine) title.before(Object.assign(document.createElement("p"), { className: "next-label", textContent: "Next session" }));
         const dose = document.createElement("p");
         dose.className = "dose";
         const n = document.createElement("span");
@@ -660,7 +687,7 @@ function renderPlan(): void {
       );
       const legend = document.createElement("div");
       legend.className = "legend";
-      legend.innerHTML = `<span style="--swatch: var(--fatigue)">fatigue</span><span style="--swatch: var(--adaptation)">adaptation</span><span style="--swatch: var(--fg)">session</span>`;
+      legend.innerHTML = `<span style="--swatch: var(--fatigue)">fatigue</span><span style="--swatch: var(--adaptation)">adaptation</span><span style="--swatch: var(--ink)">session</span>`;
       const forecast = document.createElement("div");
       forecast.innerHTML = forecastChart(p);
       const curve = document.createElement("div");
@@ -680,8 +707,23 @@ function renderPlan(): void {
   );
 }
 
+/**
+ * Which way to turn so a side faces the camera: to show your left side you turn to your right, and
+ * the reverse. The arrow points the way you'll face as the preview shows you: the front camera's
+ * preview is mirrored, so your right is on the right of the screen; the back camera's is not.
+ */
+function turnHint(side: Side): { word: string; arrow: string } {
+  const turn = side === "left" ? "right" : "left";
+  const towardScreenRight = (turn === "right") === (facingMode === "user");
+  return { word: turn, arrow: towardScreenRight ? "\u2192" : "\u2190" };
+}
+
 function endSets(): void {
+  // Reps filmed off side-on are counted but never timed, so they open no set; End set still ends them.
+  const untimed = SIDES.some((side) => repsThisSet(side) > 0 && !setTrackers[side].set);
   for (const side of SIDES) logSet(setTrackers[side].end());
+  for (const side of SIDES) countAtSetEnd[side] = snapshots?.[side]?.count ?? 0;
+  if (untimed) showNotice("Set ended. Reps filmed off side-on were counted but not timed, so they weren't logged.", 4000, "warn");
 }
 
 /** Measure a completed rep's velocity and add it to its side's set. */
@@ -691,7 +733,8 @@ function trackVelocity(side: Side, rep: NonNullable<SideSnapshot["completedRep"]
     // Off side-on the speed reads high by a factor that grows with the angle, so the rep is left out of the set.
     lastVelocity[side] = null;
     const yaw = snap.completedRepView?.yawDegrees;
-    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn so your side faces the camera.`);
+    const hint = turnHint(side);
+    showNotice(`${capitalized(side)} rep not timed: the camera is ${yaw === null || yaw === undefined ? "not" : `${Math.round(yaw)}° from`} side-on. Turn ${hint.word} ${hint.arrow} so your ${side} side faces the camera.`);
     return;
   }
   const velocity = repVelocity(rep, exercise, side, snap.range, snap.completedRepLeadIn);
@@ -756,7 +799,7 @@ function renderHud(): void {
     const snap = snapshots?.[side];
     const els = hud[side];
     const distance = lastDistance[side][scorer];
-    els.reps.textContent = String(snap?.count ?? 0);
+    els.reps.textContent = String(repsThisSet(side));
     // A hidden side keeps its last value instead of dropping to zero.
     const percent = Math.max(0, Math.min(100, snap?.percent ?? 0));
     els.bar.style.strokeDasharray = `${percent} 100`;
@@ -768,7 +811,7 @@ function renderHud(): void {
     const velocity = lastVelocity[side];
     const update = lastRepUpdate[side];
     const turn = !velocity && lastView[side]?.sideOn === false;
-    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : turn ? "turn side\u2011on" : "–";
+    els.velocity.textContent = velocity ? `${Math.round(velocity.meanConcentricVelocity)}°/s` : turn ? `${turnHint(side).arrow} turn ${turnHint(side).word}` : "–";
     // Guidance, not a reading: shown as a pill in the speed slot.
     els.velocity.classList.toggle("guidance", turn);
     els.loss.textContent = update ? `−${percentText(update.velocityLoss)}` : "";
@@ -781,7 +824,7 @@ function renderHud(): void {
     els.all.forEach((el) => el.classList.toggle("hidden-side", !snap?.visible));
   }
   stage.classList.toggle("stop", anyStop);
-  endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set);
+  endSetButton.disabled = !SIDES.some((side) => setTrackers[side].set || repsThisSet(side) > 0);
   toolLabel(calibrateButton).textContent = session?.kind === "calibrate" ? "Cancel" : "Calibrate";
   calibrateButton.classList.toggle("active", session?.kind === "calibrate");
   toolLabel(recordButton).textContent = session?.kind === "golden" ? "Cancel" : hasGolden() ? "Re-record golden rep" : "Record golden rep";
@@ -884,56 +927,65 @@ function readWeight(): void {
   saveLoadPreference(exercise.name, loadPreference);
 }
 
+/** A centred icon, title and line, for a view with nothing in it yet. */
+function emptyState(tag: "div" | "li", kind: string, title: string, text: string): HTMLElement {
+  const box = document.createElement(tag);
+  box.className = `card empty ${kind}`;
+  box.append(Object.assign(document.createElement("h3"), { textContent: title }), Object.assign(document.createElement("p"), { textContent: text }));
+  return box;
+}
+
 /** The most recent training days, newest first. */
 function renderHistory(): void {
   if (historyPanel.hidden) return;
   const days = trainingDays(loadHistory(exercise.name)).slice(-HISTORY_DAYS).reverse();
   historyList.replaceChildren();
-  // One glance before the log: sets on the training days of the last 7 days, counting what is listed below.
+  // One glance before the log: the training days of the last 7 days, counting what is listed below.
   const weekAgo = dayKey(addDays(new Date(), -6).getTime());
-  const recentSets = days.filter(({ day }) => day >= weekAgo).reduce((sum, { sets }) => sum + sets.length, 0);
+  const recentDays = days.filter(({ day }) => day >= weekAgo);
+  const recent = recentDays.flatMap(({ sets }) => sets);
   historySummary.hidden = days.length === 0;
-  const stat = Object.assign(document.createElement("span"), { className: "stat-n", textContent: String(recentSets) });
-  historySummary.replaceChildren(stat, `${recentSets === 1 ? "set" : "sets"} in the last 7 days`);
-  if (days.length > 0) {
-    const head = document.createElement("li");
-    head.className = "history-head";
-    const row = document.createElement("div");
-    row.className = "set";
-    row.append(...["Side", "Load × reps", "Best", "Loss", "RIR"].map((text) => Object.assign(document.createElement("span"), { textContent: text })));
-    head.append(row);
-    historyList.append(head);
-  }
+  const stat = (label: string, value: number) => {
+    const box = Object.assign(document.createElement("div"), { className: "stat", textContent: label });
+    box.append(Object.assign(document.createElement("span"), { className: "stat-n", textContent: String(value) }));
+    return box;
+  };
+  historySummary.replaceChildren(
+    Object.assign(document.createElement("p"), { className: "eyebrow stat-title", textContent: "Last 7 days" }),
+    stat("Sets", recent.length),
+    stat("Reps", recent.reduce((sum, set) => sum + set.reps.length, 0)),
+    stat("Days trained", recentDays.length),
+  );
   if (days.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "notice info";
-    empty.textContent = `No ${exercise.label.toLowerCase()} sets logged yet.`;
-    historyList.append(empty);
+    historyList.append(emptyState("li", "empty-history", "No sets yet", `No ${exercise.label.toLowerCase()} sets logged yet.`));
     return;
   }
+  const el = (tag: "span" | "strong" | "small", text: string) => Object.assign(document.createElement(tag), { textContent: text });
   for (const { day, sets } of days) {
     const item = document.createElement("li");
-    item.className = "card";
-    const heading = document.createElement("div");
-    heading.className = "day";
+    item.className = "day-group";
+    const heading = document.createElement("h2");
+    heading.className = "day eyebrow";
     heading.textContent = new Date(`${day}T00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-    item.append(heading);
+    const card = document.createElement("div");
+    card.className = "card list";
     for (const set of sets) {
       const line = document.createElement("div");
       line.className = "set";
-      const side = document.createElement("span");
-      side.dataset.side = set.side;
-      side.textContent = capitalized(set.side);
+      const main = document.createElement("div");
+      main.className = "set-main";
+      const name = el("strong", `${capitalized(set.side)} · ${formatWeight(set.load)}`);
+      name.dataset.side = set.side;
+      const rir = set.rir === undefined ? "" : ` · RIR ${set.rir}${set.rir === RIR_MAX ? "+" : ""}`;
+      main.append(name, el("small", `−${percentText(set.velocityLoss)} loss${rir}`));
       const best = Math.max(...set.reps.slice(0, 2).map((rep) => rep.velocity));
-      const cells = [
-        `${formatWeight(set.load)} × ${set.reps.length}`,
-        `${Math.round(best)}°/s`,
-        `−${percentText(set.velocityLoss)}`,
-        set.rir === undefined ? "" : `RIR ${set.rir}${set.rir === RIR_MAX ? "+" : ""}`,
-      ].map((text) => Object.assign(document.createElement("span"), { textContent: text }));
-      line.append(side, ...cells);
-      item.append(line);
+      const values = document.createElement("div");
+      values.className = "set-values";
+      values.append(el("span", `${set.reps.length} reps`), el("small", `best ${Math.round(best)}°/s`));
+      line.append(main, values);
+      card.append(line);
     }
+    item.append(heading, card);
     historyList.append(item);
   }
 }
@@ -1107,6 +1159,7 @@ exerciseSelect.addEventListener("change", () => {
   updatePlans();
   tracker = new MotionTracker(exercise, trackingConfigFor(POSE_MODEL));
   snapshots = null;
+  countAtSetEnd = { left: 0, right: 0 };
   lastDistance = noDistances();
   golden = loadGolden(exercise.name);
   angleGoldens = loadAngleGoldens(exercise.name);
